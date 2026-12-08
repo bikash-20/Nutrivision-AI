@@ -611,10 +611,22 @@ export async function searchGroceryCatalog(q: string, limit = 12): Promise<Groce
   return [];
 }
 
-export async function refreshGroceryPrices(): Promise<{ updated_count: number; live_count: number; items: GroceryItem[] }> {
+export async function refreshGroceryPrices(): Promise<{
+  updated_count: number;
+  live_count: number;
+  live_item_ids?: string[];
+  price_sources?: Record<string, string>;
+  items: GroceryItem[];
+}> {
   if (!isLocalOnlySession()) {
     try {
-      const res = await apiFetch<{ updated_count: number; live_count: number; items: GroceryItem[] }>(
+      const res = await apiFetch<{
+        updated_count: number;
+        live_count: number;
+        live_item_ids?: string[];
+        price_sources?: Record<string, string>;
+        items: GroceryItem[];
+      }>(
         '/api/grocery/refresh-prices',
         { method: 'POST' },
       );
@@ -626,7 +638,7 @@ export async function refreshGroceryPrices(): Promise<{ updated_count: number; l
       if (!useLocalFallback(error)) throw error;
     }
   }
-  return { updated_count: 0, live_count: 0, items: [] };
+  return { updated_count: 0, live_count: 0, live_item_ids: [], price_sources: {}, items: [] };
 }
 
 export async function clearCheckedGroceryItems(): Promise<{ removed: number }> {

@@ -41,7 +41,7 @@ import SectionLabel from '../SectionLabel';
 import { LocalizedContent, useLanguage } from '../../i18n/LanguageContext';
 import { toBengaliDigits } from '../../lib/format';
 import { resolveMarketPrice } from '../../lib/marketPrices';
-import { fetchLivePrice } from '../../lib/priceScraper';
+import { fetchBatchLivePrices, fetchLivePrice } from '../../lib/priceScraper';
 import { triggerHaptic } from '../../lib/haptics';
 
 const container = {
@@ -99,6 +99,7 @@ export default function GroceryScreen({ profile }: GroceryScreenProps) {
   const [refreshingPrices, setRefreshingPrices] = useState(false);
   const [lastPlan, setLastPlan] = useState<SmartGroceryPlan | null>(null);
   const [liveCountBanner, setLiveCountBanner] = useState<number>(0);
+  const [livePriceMap, setLivePriceMap] = useState<Record<string, { live: boolean; source?: string }>>({});
 
   // Quick Catalog Search state
   const [searchQuery, setSearchQuery] = useState('');
@@ -106,6 +107,7 @@ export default function GroceryScreen({ profile }: GroceryScreenProps) {
   const [searchingCatalog, setSearchingCatalog] = useState(false);
 
   const nextIdRef = useRef(100);
+  const probedKeysRef = useRef<Set<string>>(new Set());
 
   const triggerToast = useCallback((msg: string) => {
     setToast(msg);
@@ -139,6 +141,44 @@ export default function GroceryScreen({ profile }: GroceryScreenProps) {
   useEffect(() => {
     setBudget(dailyBudget);
   }, [dailyBudget]);
+
+  // Single deduplicated batch probe for unprobed grocery items to surface green-dot Live hints
+  useEffect(() => {
+    const unprobed = groups
+      .flatMap((g) => g.items)
+      .filter((it) => !probedKeysRef.current.has(`${it.id}:${it.name}`));
+    if (unprobed.length === 0) return;
+
+    unprobed.forEach((it) => probedKeysRef.current.add(`${it.id}:${it.name}`));
+    let cancelled = false;
+
+    const stripQty = (name: string) => name.replace(/\s*\([^)]*\)\s*$/, '').trim() || name;
+    fetchBatchLivePrices(unprobed.map((it) => ({ name: stripQty(it.name) })))
+      .then((resMap) => {
+        if (cancelled) return;
+        const nextLive: Record<string, { live: boolean; source?: string }> = {};
+        let liveFound = 0;
+        for (const it of unprobed) {
+          const base = stripQty(it.name).toLowerCase();
+          const hit = resMap[base];
+          if (hit?.is_live_price && hit.price_bdt > 0) {
+            nextLive[it.id] = { live: true, source: hit.source };
+            liveFound++;
+          }
+        }
+        if (liveFound > 0) {
+          setLivePriceMap((prev) => ({ ...prev, ...nextLive }));
+          setLiveCountBanner((prev) => Math.max(prev, liveFound));
+        }
+      })
+      .catch(() => {
+        // Silent graceful fallback
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [groups]);
 
   // Debounced catalog search
   useEffect(() => {
@@ -266,6 +306,13 @@ export default function GroceryScreen({ profile }: GroceryScreenProps) {
     try {
       const res = await refreshGroceryPrices();
       setLiveCountBanner(res.live_count);
+      if (res.live_item_ids && res.live_item_ids.length > 0) {
+        const nextMap: Record<string, { live: boolean; source?: string }> = {};
+        for (const id of res.live_item_ids) {
+          nextMap[id] = { live: true, source: res.price_sources?.[id] };
+        }
+        setLivePriceMap((prev) => ({ ...prev, ...nextMap }));
+      }
       loadData();
       triggerHaptic('success');
       triggerToast(
@@ -1188,9 +1235,47 @@ export default function GroceryScreen({ profile }: GroceryScreenProps) {
                                 minHeight: 28,
                                 display: 'inline-flex',
                                 alignItems: 'center',
+                                gap: 5,
                               }}
                             >
-                              ৳{isBn ? toBengaliDigits(Math.round(item.price)) : Math.round(item.price)}
+                              <span>৳{isBn ? toBengaliDigits(Math.round(item.price)) : Math.round(item.price)}</span>
+                              {livePriceMap[item.id]?.live && (
+                                <span
+                                  title={
+                                    livePriceMap[item.id]?.source ||
+                                    (isBn ? 'লাইভ বাজারদর' : 'Live market price')
+                                  }
+                                  style={{
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 4,
+                                    fontSize: 9.5,
+                                    fontWeight: 700,
+                                    lineHeight: 1,
+                                    color: isDark ? '#86EFAC' : '#15803D',
+                                    background: isDark ? 'rgba(34, 197, 94, 0.16)' : 'rgba(34, 197, 94, 0.13)',
+                                    border: isDark
+                                      ? '1px solid rgba(74, 222, 128, 0.35)'
+                                      : '1px solid rgba(34, 197, 94, 0.32)',
+                                    padding: '2.5px 6px',
+                                    borderRadius: 999,
+                                  }}
+                                >
+                                  <span
+                                    aria-hidden="true"
+                                    style={{
+                                      width: 5.5,
+                                      height: 5.5,
+                                      borderRadius: '50%',
+                                      background: '#22C55E',
+                                      boxShadow: '0 0 6px rgba(34, 197, 94, 0.75)',
+                                      display: 'inline-block',
+                                      flexShrink: 0,
+                                    }}
+                                  />
+                                  {isBn ? 'লাইভ' : 'Live'}
+                                </span>
+                              )}
                             </motion.button>
                           )}
 

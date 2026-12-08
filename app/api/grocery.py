@@ -87,6 +87,8 @@ class CatalogItemOut(BaseModel):
 class RefreshPricesResponse(BaseModel):
     updated_count: int
     live_count: int
+    live_item_ids: list[str] = Field(default_factory=list)
+    price_sources: dict[str, str] = Field(default_factory=dict)
     items: list[GroceryItem]
 
 
@@ -173,12 +175,16 @@ def refresh_grocery_prices(
 
     updated_count = 0
     live_count = 0
+    live_item_ids: list[str] = []
+    price_sources: dict[str, str] = {}
     for it, (base_q, _) in zip(items, queries, strict=True):
         res = price_map.get(base_q.lower())
         if not res or res.price_bdt <= 0:
             continue
+        price_sources[it.id] = res.source
         if res.is_live_price:
             live_count += 1
+            live_item_ids.append(it.id)
         # Preserve pack multiplier if item name encodes e.g. "(2 × kg)"
         pack_match = re.search(r"\((\d+)\s*[×x]", it.name)
         packs = int(pack_match.group(1)) if pack_match else 1
@@ -191,6 +197,8 @@ def refresh_grocery_prices(
     return RefreshPricesResponse(
         updated_count=updated_count,
         live_count=live_count,
+        live_item_ids=live_item_ids,
+        price_sources=price_sources,
         items=fresh_items,
     )
 
