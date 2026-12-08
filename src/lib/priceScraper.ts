@@ -22,7 +22,7 @@ export interface LivePriceResult {
 }
 
 const SCRAPER_TIMEOUT_MS = 6000;
-const BATCH_TIMEOUT_MS = 8000;
+const BATCH_TIMEOUT_MS = 12000;
 
 // In-memory cache to keep UI snappy and prevent duplicate hits
 const priceCache = new Map<string, LivePriceResult>();
@@ -110,6 +110,7 @@ export async function fetchBatchLivePrices(
 ): Promise<Record<string, LivePriceResult>> {
   const output: Record<string, LivePriceResult> = {};
   const toFetch: Array<{ originalKey: string; q: string; name_bn?: string }> = [];
+  const seenKeys = new Set<string>();
 
   for (const it of items) {
     const raw = (it.name || it.name_bn || '').trim();
@@ -119,6 +120,8 @@ export async function fetchBatchLivePrices(
       output[key] = priceCache.get(key)!;
       continue;
     }
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
     const cleanQuery = raw.replace(/\(.*?\)/g, '').trim() || raw;
     toFetch.push({ originalKey: key, q: cleanQuery, name_bn: it.name_bn });
   }

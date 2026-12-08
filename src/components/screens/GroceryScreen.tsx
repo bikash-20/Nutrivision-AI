@@ -99,7 +99,19 @@ export default function GroceryScreen({ profile }: GroceryScreenProps) {
   const [refreshingPrices, setRefreshingPrices] = useState(false);
   const [lastPlan, setLastPlan] = useState<SmartGroceryPlan | null>(null);
   const [liveCountBanner, setLiveCountBanner] = useState<number>(0);
-  const [livePriceMap, setLivePriceMap] = useState<Record<string, { live: boolean; source?: string }>>({});
+  const [livePriceMap, setLivePriceMap] = useState<Record<string, { live: boolean; source?: string }>>(() => {
+    try {
+      const raw = localStorage.getItem('nv_grocery_live_badges_v1');
+      if (!raw) return {};
+      const parsed = JSON.parse(raw) as { ts?: number; map?: Record<string, { live: boolean; source?: string }> };
+      if (parsed?.ts && Date.now() - parsed.ts < 30 * 60 * 1000 && parsed.map) {
+        return parsed.map;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {};
+  });
 
   // Quick Catalog Search state
   const [searchQuery, setSearchQuery] = useState('');
@@ -107,7 +119,23 @@ export default function GroceryScreen({ profile }: GroceryScreenProps) {
   const [searchingCatalog, setSearchingCatalog] = useState(false);
 
   const nextIdRef = useRef(100);
-  const probedKeysRef = useRef<Set<string>>(new Set());
+  const probedBaseNamesRef = useRef<Set<string>>(new Set());
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const persistLiveBadges = useCallback((nextMap: Record<string, { live: boolean; source?: string }>) => {
+    try {
+      localStorage.setItem('nv_grocery_live_badges_v1', JSON.stringify({ ts: Date.now(), map: nextMap }));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, []);
 
   const triggerToast = useCallback((msg: string) => {
     setToast(msg);
@@ -142,43 +170,71 @@ export default function GroceryScreen({ profile }: GroceryScreenProps) {
     setBudget(dailyBudget);
   }, [dailyBudget]);
 
-  // Single deduplicated batch probe for unprobed grocery items to surface green-dot Live hints
+  // Progressive, deduplicated batch probe for unprobed grocery items to surface green-dot Live hints
   useEffect(() => {
-    const unprobed = groups
-      .flatMap((g) => g.items)
-      .filter((it) => !probedKeysRef.current.has(`${it.id}:${it.name}`));
-    if (unprobed.length === 0) return;
-
-    unprobed.forEach((it) => probedKeysRef.current.add(`${it.id}:${it.name}`));
-    let cancelled = false;
-
     const stripQty = (name: string) => name.replace(/\s*\([^)]*\)\s*$/, '').trim() || name;
-    fetchBatchLivePrices(unprobed.map((it) => ({ name: stripQty(it.name) })))
-      .then((resMap) => {
-        if (cancelled) return;
-        const nextLive: Record<string, { live: boolean; source?: string }> = {};
-        let liveFound = 0;
-        for (const it of unprobed) {
-          const base = stripQty(it.name).toLowerCase();
-          const hit = resMap[base];
-          if (hit?.is_live_price && hit.price_bdt > 0) {
-            nextLive[it.id] = { live: true, source: hit.source };
-            liveFound++;
-          }
-        }
-        if (liveFound > 0) {
-          setLivePriceMap((prev) => ({ ...prev, ...nextLive }));
-          setLiveCountBanner((prev) => Math.max(prev, liveFound));
-        }
-      })
-      .catch(() => {
-        // Silent graceful fallback
-      });
+    const flatItems = groups.flatMap((g) => g.items);
+    if (flatItems.length === 0) return;
 
-    return () => {
-      cancelled = true;
+    // Group items by normalized base name so 41 items with duplicates only probe unique names
+    const itemsByBase = new Map<string, GroceryItem[]>();
+    const uniqueToProbe: Array<{ base: string; query: string }> = [];
+
+    for (const it of flatItems) {
+      const cleanName = stripQty(it.name);
+      const base = cleanName.toLowerCase();
+      const bucket = itemsByBase.get(base) ?? [];
+      bucket.push(it);
+      itemsByBase.set(base, bucket);
+
+      if (!probedBaseNamesRef.current.has(base)) {
+        probedBaseNamesRef.current.add(base);
+        uniqueToProbe.push({ base, query: cleanName });
+      }
+    }
+
+    if (uniqueToProbe.length === 0) return;
+
+    // Chunk into small batches of 8 unique items so green Live badges stream in within ~1-2s
+    const CHUNK_SIZE = 8;
+    const runChunks = async () => {
+      for (let i = 0; i < uniqueToProbe.length; i += CHUNK_SIZE) {
+        if (!isMountedRef.current) return;
+        const slice = uniqueToProbe.slice(i, i + CHUNK_SIZE);
+        try {
+          const resMap = await fetchBatchLivePrices(slice.map((s) => ({ name: s.query })));
+          if (!isMountedRef.current) return;
+
+          const batchUpdates: Record<string, { live: boolean; source?: string }> = {};
+          let liveHits = 0;
+
+          for (const s of slice) {
+            const hit = resMap[s.base];
+            if (hit?.is_live_price && hit.price_bdt > 0) {
+              const matchedItems = itemsByBase.get(s.base) ?? [];
+              for (const item of matchedItems) {
+                batchUpdates[item.id] = { live: true, source: hit.source };
+                liveHits++;
+              }
+            }
+          }
+
+          if (liveHits > 0) {
+            setLivePriceMap((prev) => {
+              const merged = { ...prev, ...batchUpdates };
+              persistLiveBadges(merged);
+              return merged;
+            });
+            setLiveCountBanner((prev) => prev + liveHits);
+          }
+        } catch {
+          // Graceful fallback — allow retry on manual refresh
+        }
+      }
     };
-  }, [groups]);
+
+    void runChunks();
+  }, [groups, persistLiveBadges]);
 
   // Debounced catalog search
   useEffect(() => {
@@ -302,16 +358,39 @@ export default function GroceryScreen({ profile }: GroceryScreenProps) {
   const handleRefreshPrices = async () => {
     if (totalItems === 0 || refreshingPrices) return;
     setRefreshingPrices(true);
+    probedBaseNamesRef.current.clear();
     triggerHaptic('light');
     try {
       const res = await refreshGroceryPrices();
-      setLiveCountBanner(res.live_count);
+      let liveCount = res.live_count;
+      const nextMap: Record<string, { live: boolean; source?: string }> = {};
+
       if (res.live_item_ids && res.live_item_ids.length > 0) {
-        const nextMap: Record<string, { live: boolean; source?: string }> = {};
         for (const id of res.live_item_ids) {
           nextMap[id] = { live: true, source: res.price_sources?.[id] };
         }
-        setLivePriceMap((prev) => ({ ...prev, ...nextMap }));
+      } else {
+        // Fallback client batch probe (handles local-only or older backend deploys)
+        const stripQty = (name: string) => name.replace(/\s*\([^)]*\)\s*$/, '').trim() || name;
+        const flat = groups.flatMap((g) => g.items);
+        const unique = Array.from(new Set(flat.map((it) => stripQty(it.name))));
+        const resMap = await fetchBatchLivePrices(unique.map((name) => ({ name })));
+        for (const it of flat) {
+          const hit = resMap[stripQty(it.name).toLowerCase()];
+          if (hit?.is_live_price && hit.price_bdt > 0) {
+            nextMap[it.id] = { live: true, source: hit.source };
+            liveCount++;
+          }
+        }
+      }
+
+      setLiveCountBanner(liveCount);
+      if (Object.keys(nextMap).length > 0) {
+        setLivePriceMap((prev) => {
+          const merged = { ...prev, ...nextMap };
+          persistLiveBadges(merged);
+          return merged;
+        });
       }
       loadData();
       triggerHaptic('success');
@@ -822,9 +901,21 @@ export default function GroceryScreen({ profile }: GroceryScreenProps) {
                 cursor: refreshingPrices ? 'wait' : 'pointer',
               }}
             >
-              <RefreshCw size={12} className={refreshingPrices ? 'animate-spin' : undefined} />
-              {isBn ? 'লাইভ দর আপডেট' : 'Refresh prices'}
-              {liveCountBanner > 0 ? ` (${liveCountBanner})` : ''}
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: '50%',
+                  background: '#22C55E',
+                  boxShadow: '0 0 6px rgba(34, 197, 94, 0.8)',
+                  display: 'inline-block',
+                  flexShrink: 0,
+                }}
+              />
+              <RefreshCw size={11} className={refreshingPrices ? 'animate-spin' : undefined} />
+              {isBn ? 'লাইভ দর আপডেট' : 'Live prices'}
+              {liveCountBanner > 0 ? ` (${isBn ? toBengaliDigits(liveCountBanner) : liveCountBanner})` : ''}
             </motion.button>
           )}
 
