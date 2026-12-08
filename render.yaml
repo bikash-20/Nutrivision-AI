@@ -14,6 +14,8 @@ services:
         value: "False"
       - key: DATABASE_URL
         sync: false
+      - key: REDIS_URL
+        sync: false
       - key: ADMIN_EMAILS
         sync: false
       - key: PHOTO_UPLOAD_LIMIT

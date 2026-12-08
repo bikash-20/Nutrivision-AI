@@ -15,7 +15,7 @@
  */
 
 import type { DetectedItem, NutritionFacts, UserProfile } from '../types/schemas';
-import { getEffectiveNutrition } from './personalize';
+import { getEffectiveNutrition, getPerMealTargets, getDynamicTargets } from './personalize';
 import { resolveFoodName } from './foodAliases';
 
 const ALLERGEN_LABELS_BN: Record<string, string> = {
@@ -285,9 +285,14 @@ export function checkDietConflicts(
     }
   }
 
-  // 4. Clinical Macro / Micro Guardrails (Diabetic & Hypertension)
+  // 4. Clinical Macro / Micro Guardrails — 100% dynamically derived from UserProfile targets
+  const dailyTargets = getDynamicTargets(profile);
+  const perMealTargets = getPerMealTargets(profile);
+
   let totalCarbs = 0;
   let totalSodium = 0;
+  let totalProtein = 0;
+  let totalFat = 0;
   let estimatedGL = 0;
 
   for (const it of detected) {
@@ -299,20 +304,26 @@ export function checkDietConflicts(
     const itemCarbs = facts.carbs * factor;
     totalCarbs += itemCarbs;
     totalSodium += facts.sodium * factor;
+    totalProtein += facts.protein * factor;
+    totalFat += facts.fat * factor;
     // Estimated Glycemic Load = (carbs in portion * glycemic share * 100) / 100
-    estimatedGL += (itemCarbs * (facts.glycemic || 0.5));
+    estimatedGL += itemCarbs * (facts.glycemic || 0.5);
   }
 
-  // Diabetic Guardrail
+  // Diabetic Guardrail — per-meal carb cap derived from profile's dynamic targets
   const isDiabetic =
     profile.goals?.diabetic ||
+    profile.medicalConditions?.includes('diabetes_t1') ||
     profile.medicalConditions?.includes('diabetes_t2') ||
     profile.medicalConditions?.includes('prediabetes');
 
-  if (isDiabetic && (totalCarbs > 60 || estimatedGL > 20)) {
+  const diabeticMealCarbCap = Math.max(30, Math.round(perMealTargets.carbs));
+  const diabeticGlCap = Math.max(15, Math.round(diabeticMealCarbCap * 0.35));
+
+  if (isDiabetic && (totalCarbs > diabeticMealCarbCap || estimatedGL > diabeticGlCap)) {
     const highCarbItems = detected.filter((it) => {
       const facts = getEffectiveNutrition(it.name, resolvedFactsMap?.[it.name.toLowerCase().trim()]);
-      return facts.carbs * (it.grams / 100) > 25;
+      return facts.carbs * (it.grams / 100) > diabeticMealCarbCap * 0.4;
     });
 
     conflicts.push({
@@ -321,20 +332,21 @@ export function checkDietConflicts(
       severity: 'warning',
       title_en: 'High Glycemic Load / Diabetic Risk',
       title_bn: 'উচ্চ গ্লাইসেমিক লোড ও ডায়াবেটিস সতর্কতা',
-      detail_en: `Estimated carbohydrate load is ${Math.round(totalCarbs)}g (GL ~${Math.round(estimatedGL)}), which may cause rapid blood sugar elevation.`,
-      detail_bn: `খাবারে মোট কার্বোহাইড্রেট প্রায় ${Math.round(totalCarbs)} গ্রাম (গ্লাইসেমিক লোড ~${Math.round(estimatedGL)}), যা রক্তে শর্করা বাড়াতে পারে।`,
+      detail_en: `Estimated carbohydrate load is ${Math.round(totalCarbs)}g vs your ${diabeticMealCarbCap}g/meal target (GL ~${Math.round(estimatedGL)}), which may cause rapid blood sugar elevation.`,
+      detail_bn: `খাবারে মোট কার্বোহাইড্রেট প্রায় ${Math.round(totalCarbs)} গ্রাম (আপনার প্রতি বেলার লক্ষ্য ${diabeticMealCarbCap} গ্রাম, গ্লাইসেমিক লোড ~${Math.round(estimatedGL)}), যা রক্তে শর্করা বাড়াতে পারে।`,
       offending_items: highCarbItems.map((i) => i.name),
       recommendation_en: 'Reduce white rice or bread portion by 50% and pair with non-starchy vegetables or dal for fiber.',
       recommendation_bn: 'ভাতের পরিমাণ অর্ধেক কমিয়ে শাকসবজি বা ডাল বাড়ান যাতে আঁশ রক্তে শর্করা শোষণ ধীর করে।',
     });
   }
 
-  // Hypertension Guardrail
+  // Hypertension Guardrail — per-meal sodium cap derived from profile's dynamic sodium target / mealsPerDay
   const isHypertension = profile.medicalConditions?.includes('hypertension');
-  if (isHypertension && totalSodium > 700) {
+  const perMealSodiumCap = Math.max(350, Math.round(perMealTargets.sodium));
+  if (isHypertension && totalSodium > perMealSodiumCap) {
     const highSodiumItems = detected.filter((it) => {
       const facts = getEffectiveNutrition(it.name, resolvedFactsMap?.[it.name.toLowerCase().trim()]);
-      return facts.sodium * (it.grams / 100) > 300;
+      return facts.sodium * (it.grams / 100) > perMealSodiumCap * 0.45;
     });
 
     conflicts.push({
@@ -343,11 +355,47 @@ export function checkDietConflicts(
       severity: 'warning',
       title_en: 'Elevated Sodium / Hypertension Alert',
       title_bn: 'উচ্চ সোডিয়াম ও রক্তচাপ সতর্কতা',
-      detail_en: `Meal sodium reaches ${Math.round(totalSodium)}mg (clinical per-meal target is ~600-700mg max).`,
-      detail_bn: `খাবারে সোডিয়ামের পরিমাণ প্রায় ${Math.round(totalSodium)} মিলিগ্রাম (প্রতি বেলার নিরাপদ মাত্রা ৬০০-৭০০ মিলিগ্রাম)।`,
+      detail_en: `Meal sodium reaches ${Math.round(totalSodium)}mg (your profile per-meal ceiling is ${perMealSodiumCap}mg based on ${Math.round(dailyTargets.sodium)}mg/day).`,
+      detail_bn: `খাবারে সোডিয়ামের পরিমাণ প্রায় ${Math.round(totalSodium)} মিলিগ্রাম (আপনার প্রোফাইল অনুযায়ী প্রতি বেলার নিরাপদ মাত্রা ${perMealSodiumCap} মিলিগ্রাম)।`,
       offending_items: highSodiumItems.map((i) => i.name),
       recommendation_en: 'Avoid added table salt, pickles (achar), and salted gravies.',
       recommendation_bn: 'কাঁচা লবণ, আচার এবং অতিরিক্ত লবণাক্ত ঝোল পরিহার করুন।',
+    });
+  }
+
+  // Kidney (CKD) Guardrail — per-meal protein & sodium ceiling from weight * 0.8g/kg / mealsPerDay
+  const isKidney = profile.medicalConditions?.includes('kidney');
+  const perMealProteinCap = Math.max(12, Math.round(perMealTargets.protein));
+  if (isKidney && (totalProtein > perMealProteinCap * 1.15 || totalSodium > perMealSodiumCap)) {
+    conflicts.push({
+      id: 'conflict-kidney-renal',
+      type: 'clinical',
+      severity: 'warning',
+      title_en: 'Renal Protein / Sodium Precaution',
+      title_bn: 'কিডনি সুরক্ষা: প্রোটিন ও সোডিয়াম সতর্কতা',
+      detail_en: `Meal contains ${Math.round(totalProtein)}g protein and ${Math.round(totalSodium)}mg sodium (your renal per-meal target is ≤${perMealProteinCap}g protein and ≤${perMealSodiumCap}mg sodium).`,
+      detail_bn: `খাবারে ${Math.round(totalProtein)} গ্রাম প্রোটিন এবং ${Math.round(totalSodium)} মিগ্রা সোডিয়াম রয়েছে (কিডনি সুরক্ষায় প্রতি বেলার লক্ষ্য ≤${perMealProteinCap} গ্রাম প্রোটিন ও ≤${perMealSodiumCap} মিগ্রা সোডিয়াম)।`,
+      offending_items: detected.map((i) => i.name),
+      recommendation_en: 'Keep protein portions measured and avoid salted gravies or preserved foods.',
+      recommendation_bn: 'প্রোটিনের পরিমাণ নিয়ন্ত্রিত রাখুন এবং অতিরিক্ত লবণাক্ত খাবার এড়িয়ে চলুন।',
+    });
+  }
+
+  // High Cholesterol Guardrail — per-meal fat ceiling from profile targets
+  const isHighCholesterol = profile.medicalConditions?.includes('high_cholesterol');
+  const perMealFatCap = Math.max(12, Math.round(perMealTargets.fat));
+  if (isHighCholesterol && totalFat > perMealFatCap * 1.2) {
+    conflicts.push({
+      id: 'conflict-cholesterol-fat',
+      type: 'clinical',
+      severity: 'warning',
+      title_en: 'Elevated Fat / Cholesterol Watch',
+      title_bn: 'উচ্চ চর্বি ও কোলেস্টেরল সতর্কতা',
+      detail_en: `Meal fat reaches ${Math.round(totalFat)}g vs your ${perMealFatCap}g/meal lipid target.`,
+      detail_bn: `খাবারে চর্বির পরিমাণ ${Math.round(totalFat)} গ্রাম (আপনার প্রতি বেলার লক্ষ্য ${perMealFatCap} গ্রাম)।`,
+      offending_items: detected.map((i) => i.name),
+      recommendation_en: 'Swap ghee/heavy fried dishes for steamed greens, oats, or light fish jhol.',
+      recommendation_bn: 'ঘি বা ভাজাপোড়া কমিয়ে হালকা মাছের ঝোল, শাকসবজি বা ওটস বেছে নিন।',
     });
   }
 

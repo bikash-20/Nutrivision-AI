@@ -27,6 +27,8 @@ from pydantic import BaseModel
 
 from app.api.auth import get_current_user_optional
 from app.api.personalize import compute_contributions
+from app.cache.redis_cache import get_redis_cache
+from app.config.settings import settings
 from app.models.schemas import (
     AuthSession,
     DetectedItem,
@@ -188,6 +190,7 @@ def _reset_clients_for_tests() -> None:
     if _fruityvice is not None:
         _fruityvice.close()
     _off = _usda = _fruityvice = None
+    get_redis_cache().invalidate_namespace("nutrition_ext")
 
 
 # Back-compat alias so existing test fixtures keep working.
@@ -207,6 +210,36 @@ class ResolveRequest(BaseModel):
     profile: UserProfile | None = None
 
 
+def _cached_lookup(source_tag: str, lookup_fn):
+    """Wrap an external nutrition client lookup with Redis L1 caching."""
+    cache = get_redis_cache()
+
+    def _wrapped(name: str) -> NutritionFacts | None:
+        key = f"{source_tag}:{name.lower().strip()}"
+        cached = cache.get("nutrition_ext", key)
+        if cached is not None:
+            if cached == {"_miss": True}:
+                return None
+            try:
+                return NutritionFacts.model_validate(cached)
+            except Exception:
+                cache.delete("nutrition_ext", key)
+        facts = lookup_fn(name)
+        if facts is not None:
+            cache.set(
+                "nutrition_ext",
+                key,
+                facts.model_dump(mode="json"),
+                ttl_s=settings.nutrition_cache_ttl_s,
+            )
+        else:
+            # Short negative cache prevents thundering herd on unknown items
+            cache.set("nutrition_ext", key, {"_miss": True}, ttl_s=120)
+        return facts
+
+    return _wrapped
+
+
 @router.post("/resolve", response_model=ResolveNutritionResult)
 def resolve_nutrition(body: ResolveRequest) -> ResolveNutritionResult:
     """Run the OFF → USDA → Fruityvice cascade for `body.items`, then
@@ -218,9 +251,9 @@ def resolve_nutrition(body: ResolveRequest) -> ResolveNutritionResult:
     resolved = [
         resolve_with_cascade(
             it,
-            off_facts=_get_off().lookup,
-            usda_facts=_get_usda().lookup,
-            fruityvice_facts=_get_fruityvice().lookup,
+            off_facts=_cached_lookup("off", _get_off().lookup),
+            usda_facts=_cached_lookup("usda", _get_usda().lookup),
+            fruityvice_facts=_cached_lookup("fruityvice", _get_fruityvice().lookup),
         )
         for it in body.items
     ]

@@ -162,6 +162,39 @@ def calculate_daily_calories(
     return round(target_kcal, 0), explanations
 
 
+def calculate_bmi(weight_kg: float, height_cm: float) -> tuple[float, str]:
+    """Calculate BMI (kg/m²) and category (WHO / South Asian clinical guidance)."""
+    w = max(10.0, weight_kg)
+    h_m = max(0.5, height_cm / 100.0)
+    bmi = round(w / (h_m * h_m), 1)
+    if bmi < 18.5:
+        cat = "underweight"
+    elif bmi < 23.0:
+        cat = "normal"
+    elif bmi < 25.0:
+        cat = "overweight_risk"
+    elif bmi < 30.0:
+        cat = "overweight"
+    else:
+        cat = "obese"
+    return bmi, cat
+
+
+def calculate_hydration_ml(weight_kg: float, activity_level: str = "sedentary", age: int = 30) -> int:
+    """Calculate daily hydration target in mL scaled by body weight, age, and activity."""
+    w = max(10.0, weight_kg)
+    base_per_kg = 40.0 if age < 14 else 35.0
+    activity_bonus = {
+        "sedentary": 0,
+        "light": 200,
+        "moderate": 350,
+        "active": 550,
+        "very_active": 750,
+    }.get(activity_level.lower().strip(), 0)
+    raw = w * base_per_kg + activity_bonus
+    return int(round(max(1000.0, min(5000.0, raw)) / 50.0) * 50)
+
+
 def calculate_targets(profile: UserProfile | None) -> dict[str, Any]:
     """Calculate personalized targets from UserProfile."""
     if profile is None:
@@ -184,6 +217,12 @@ def calculate_targets(profile: UserProfile | None) -> dict[str, Any]:
                 sodium=766.0,
                 sugar=16.6,
             ),
+            "bmr": 1640.0,
+            "tdee": DAILY_KCAL_TARGET_DEFAULT,
+            "bmi": 22.9,
+            "bmi_category": "normal",
+            "hydration_ml": 2400,
+            "meals_per_day": 3,
             "explanations": ["Default baseline targets applied (no profile provided)."],
         }
 
@@ -194,7 +233,9 @@ def calculate_targets(profile: UserProfile | None) -> dict[str, Any]:
     height_cm = getattr(profile, "height_cm", None) or 168.0
     activity = getattr(profile, "activity_level", None) or "sedentary"
     goal = getattr(profile, "goal", None) or "maintain"
-    rate = getattr(profile, "target_rate_kg_per_week", None) or 0.5
+    rate = getattr(profile, "target_rate_kg_per_week", None)
+    if rate is None:
+        rate = 0.5
     meals_per_day = max(1, getattr(profile, "meals_per_day", None) or 3)
 
     # Medical conditions & goals
@@ -203,11 +244,14 @@ def calculate_targets(profile: UserProfile | None) -> dict[str, Any]:
     is_prediabetic = "prediabetes" in conditions
     is_hypertensive = "hypertension" in conditions
     is_kidney = "kidney" in conditions
+    is_high_cholesterol = "high_cholesterol" in conditions
     is_high_protein = profile.goals.protein
 
-    # 1. BMR & TDEE
+    # 1. BMR, TDEE, BMI & Hydration
     bmr = calculate_bmr(weight_kg, height_cm, age, sex)
     tdee = calculate_tdee(bmr, activity)
+    bmi, bmi_category = calculate_bmi(weight_kg, height_cm)
+    hydration_ml = calculate_hydration_ml(weight_kg, activity, age)
 
     # 2. Calories
     daily_kcal, explanations = calculate_daily_calories(tdee, goal, rate, sex, age)
@@ -228,6 +272,9 @@ def calculate_targets(profile: UserProfile | None) -> dict[str, Any]:
     elif is_high_protein:
         split = dist["high_protein"]
         explanations.append("Applied high-protein ratio for muscle retention and satiety.")
+    elif is_high_cholesterol:
+        split = {"carbs_pct": 0.52, "protein_pct": 0.23, "fat_pct": 0.25}
+        explanations.append("Applied lipid-lowering ratio: controlled fat (25%) with higher soluble fiber.")
     else:
         split = dist["default"]
 
@@ -257,9 +304,9 @@ def calculate_targets(profile: UserProfile | None) -> dict[str, Any]:
         explanations.append(f"Pediatric fiber rule applied for age {age}: target scaled to {fiber_g}g.")
     else:
         base_fiber = (daily_kcal / 1000.0) * fiber_cfg["per_1000_kcal_grams"]
-        if is_diabetic or is_prediabetic:
+        if is_diabetic or is_prediabetic or is_high_cholesterol:
             fiber_g = round(max(fiber_cfg["diabetic_minimum_grams"], base_fiber), 1)
-            explanations.append(f"Diabetic fiber target set to {fiber_g}g to assist postprandial glucose control.")
+            explanations.append(f"Clinical fiber target set to {fiber_g}g to assist glycemic & lipid control.")
         else:
             fiber_g = round(base_fiber, 1)
 
@@ -304,6 +351,12 @@ def calculate_targets(profile: UserProfile | None) -> dict[str, Any]:
     return {
         "daily": daily,
         "per_meal": per_meal,
+        "bmr": bmr,
+        "tdee": tdee,
+        "bmi": bmi,
+        "bmi_category": bmi_category,
+        "hydration_ml": hydration_ml,
+        "meals_per_day": meals_per_day,
         "explanations": explanations,
     }
 

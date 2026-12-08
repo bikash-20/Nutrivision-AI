@@ -115,7 +115,7 @@ function localTodaySummary(): TodaySummary {
     totalProtein: 0,
     totalCarbs: 0,
     totalFat: 0,
-    dailyKcalTarget: profile?.dailyKcalTarget ?? 2000,
+    dailyKcalTarget: getDynamicTargets(profile).kcal,
   });
 }
 
@@ -369,8 +369,14 @@ export async function getProfile(): Promise<UserProfile> {
 }
 
 export async function updateProfile(p: UserProfile): Promise<UserProfile> {
+  const notifyProfileUpdated = (saved: UserProfile) => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('profile-updated', { detail: saved }));
+    }
+  };
   if (isLocalOnlySession()) {
     storage.save(deviceKey('profile'), p);
+    notifyProfileUpdated(p);
     return p;
   }
   try {
@@ -379,18 +385,62 @@ export async function updateProfile(p: UserProfile): Promise<UserProfile> {
       body: JSON.stringify(p),
     });
     storage.save(deviceKey('profile'), updated);
+    notifyProfileUpdated(updated);
     return updated;
   } catch (error) {
     if (!useLocalFallback(error)) throw error;
     storage.save(deviceKey('profile'), p);
+    notifyProfileUpdated(p);
     return p;
   }
 }
 
 // ── Grocery list ────────────────────────────────────────────────────────
 
+export interface PlannedGroceryItem {
+  name: string;
+  name_bn: string;
+  category: string;
+  quantity_label: string;
+  packs: number;
+  unit_price_bdt: number;
+  total_price_bdt: number;
+  reason_en: string;
+  reason_bn: string;
+  is_live_price: boolean;
+}
+
+export interface SmartGroceryPlan {
+  weekly_budget_bdt: number;
+  planned_total_bdt: number;
+  per_person_weekly_bdt: number;
+  within_budget: boolean;
+  servings: number;
+  daily_kcal_target: number;
+  daily_protein_g: number;
+  daily_fiber_g: number;
+  active_constraints: string[];
+  items: PlannedGroceryItem[];
+  applied_to_list: boolean;
+}
+
+export interface GroceryCatalogItem {
+  name: string;
+  name_bn: string;
+  category: string;
+  unit: string;
+  price_bdt: number;
+}
+
+export function resolveDailyGroceryBudget(profile?: UserProfile | null): number {
+  if (profile?.budget && profile.budget > 0) return profile.budget;
+  const targets = getDynamicTargets(profile);
+  const servings = Math.max(1, profile?.serving ?? 1);
+  return Math.round(Math.max(250, (targets.kcal / 2000) * 420 * servings));
+}
+
 export async function getGroceryList(profile: UserProfile): Promise<GroceryList> {
-  const budget = profile.budget ?? 500;
+  const budget = resolveDailyGroceryBudget(profile);
   if (isLocalOnlySession()) {
     const list = localGroceryList(budget);
     list.budget = budget;
@@ -404,6 +454,202 @@ export async function getGroceryList(profile: UserProfile): Promise<GroceryList>
     if (!useLocalFallback(error)) throw error;
     return localGroceryList(budget);
   }
+}
+
+export async function generateSmartGroceryPlan(
+  profile: UserProfile,
+  options: { apply?: boolean; replaceExisting?: boolean; useLivePrices?: boolean } = {},
+): Promise<SmartGroceryPlan> {
+  const { apply = true, replaceExisting = false, useLivePrices = false } = options;
+  if (!isLocalOnlySession()) {
+    try {
+      const plan = await apiFetch<SmartGroceryPlan>('/api/grocery/smart-plan', {
+        method: 'POST',
+        body: JSON.stringify({
+          profile,
+          apply,
+          replace_existing: replaceExisting,
+          use_live_prices: useLivePrices,
+        }),
+      });
+      if (apply && typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('grocery-updated'));
+      }
+      return plan;
+    } catch (error) {
+      if (!useLocalFallback(error)) throw error;
+    }
+  }
+
+  // Offline / local fallback smart plan derived dynamically from profile
+  const daily = getDynamicTargets(profile);
+  const servings = Math.max(1, profile.serving || 1);
+  const dailyBudget = resolveDailyGroceryBudget(profile);
+  const weeklyBudget = dailyBudget * 7;
+  const allergens = new Set((profile.allergens || []).map((a) => a.toLowerCase()));
+  const isDiabetic = !!profile.goals.diabetic || (profile.medicalConditions || []).some((c) => c.includes('diabet'));
+  const isVegan = profile.dietType === 'vegan' || profile.preferences.includes('Vegan');
+  const isVegetarian = isVegan || profile.dietType === 'vegetarian' || profile.preferences.includes('Vegetarian');
+
+  const candidates: Array<PlannedGroceryItem & { blocked?: boolean }> = [
+    {
+      name: isDiabetic ? `Brown rice (Lal chal) (${servings} kg)` : `White rice (Miniket) (${servings} kg)`,
+      name_bn: isDiabetic ? 'লাল চাল' : 'মিনিকেট চাল',
+      category: 'Grains & staples',
+      quantity_label: `${servings} kg`,
+      packs: servings,
+      unit_price_bdt: isDiabetic ? 90 : 72,
+      total_price_bdt: (isDiabetic ? 90 : 72) * servings,
+      reason_en: isDiabetic ? 'Low-GI grain for steady blood sugar' : 'Core energy staple',
+      reason_bn: isDiabetic ? 'কম গ্লাইসেমিক লাল চাল' : 'প্রধান শর্করা উৎস',
+      is_live_price: false,
+    },
+    {
+      name: `Masoor dal (fine) (${servings} kg)`,
+      name_bn: 'চিকন মসুর ডাল',
+      category: 'Grains & staples',
+      quantity_label: `${servings} kg`,
+      packs: servings,
+      unit_price_bdt: 150,
+      total_price_bdt: 150 * servings,
+      reason_en: 'Budget-friendly plant protein & fiber',
+      reason_bn: 'সাশ্রয়ী উদ্ভিদ প্রোটিন ও আঁশ',
+      is_live_price: false,
+    },
+    {
+      name: `Eggs (Farm, brown) (${servings} dozen)`,
+      name_bn: 'ফার্মের লাল ডিম',
+      category: 'Protein',
+      quantity_label: `${servings} dozen`,
+      packs: servings,
+      unit_price_bdt: 140,
+      total_price_bdt: 140 * servings,
+      reason_en: 'Complete bioavailable protein',
+      reason_bn: 'মানসম্মত সম্পূর্ণ প্রোটিন',
+      is_live_price: false,
+      blocked: isVegan || allergens.has('eggs'),
+    },
+    {
+      name: `Broiler chicken (${servings} kg)`,
+      name_bn: 'ব্রয়লার মুরগি',
+      category: 'Protein',
+      quantity_label: `${servings} kg`,
+      packs: servings,
+      unit_price_bdt: 200,
+      total_price_bdt: 200 * servings,
+      reason_en: 'Lean animal protein for daily macro target',
+      reason_bn: 'কম চর্বিযুক্ত প্রাণিজ প্রোটিন',
+      is_live_price: false,
+      blocked: isVegetarian,
+    },
+    {
+      name: `Palong shak (Spinach) (${servings * 2} bundles)`,
+      name_bn: 'পালং শাক',
+      category: 'Produce',
+      quantity_label: `${servings * 2} bundles`,
+      packs: servings * 2,
+      unit_price_bdt: 25,
+      total_price_bdt: 25 * servings * 2,
+      reason_en: 'Leafy fiber buffer for glucose & iron',
+      reason_bn: 'আঁশ ও আয়রনের সেরা উৎস',
+      is_live_price: false,
+    },
+    {
+      name: `Cucumber (Shosha) (${servings} kg)`,
+      name_bn: 'শসা',
+      category: 'Produce',
+      quantity_label: `${servings} kg`,
+      packs: servings,
+      unit_price_bdt: 60,
+      total_price_bdt: 60 * servings,
+      reason_en: 'Hydrating potassium-rich low-sodium salad',
+      reason_bn: 'হাইড্রেশন ও পটাশিয়াম সমৃদ্ধ সালাদ',
+      is_live_price: false,
+    },
+  ];
+
+  const items = candidates.filter((c) => !c.blocked);
+  const plannedTotal = items.reduce((s, i) => s + i.total_price_bdt, 0);
+
+  if (apply) {
+    if (replaceExisting) {
+      saveLocalGroceryList({ budget: dailyBudget, groups: [] });
+    }
+    for (const item of items) {
+      localGroceryItem(item.category, item.name, item.total_price_bdt);
+    }
+  }
+
+  return {
+    weekly_budget_bdt: weeklyBudget,
+    planned_total_bdt: plannedTotal,
+    per_person_weekly_bdt: Math.round(plannedTotal / servings),
+    within_budget: plannedTotal <= weeklyBudget,
+    servings,
+    daily_kcal_target: daily.kcal,
+    daily_protein_g: daily.protein,
+    daily_fiber_g: daily.fiber,
+    active_constraints: [
+      ...(isDiabetic ? ['Low-GI / Diabetic'] : []),
+      ...(isVegan ? ['Vegan'] : isVegetarian ? ['Vegetarian'] : []),
+    ],
+    items,
+    applied_to_list: apply,
+  };
+}
+
+export async function searchGroceryCatalog(q: string, limit = 12): Promise<GroceryCatalogItem[]> {
+  if (!isLocalOnlySession()) {
+    try {
+      return await apiFetch<GroceryCatalogItem[]>(
+        `/api/grocery/catalog?q=${encodeURIComponent(q)}&limit=${limit}`,
+      );
+    } catch (error) {
+      if (!useLocalFallback(error)) throw error;
+    }
+  }
+  return [];
+}
+
+export async function refreshGroceryPrices(): Promise<{ updated_count: number; live_count: number; items: GroceryItem[] }> {
+  if (!isLocalOnlySession()) {
+    try {
+      const res = await apiFetch<{ updated_count: number; live_count: number; items: GroceryItem[] }>(
+        '/api/grocery/refresh-prices',
+        { method: 'POST' },
+      );
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('grocery-updated'));
+      }
+      return res;
+    } catch (error) {
+      if (!useLocalFallback(error)) throw error;
+    }
+  }
+  return { updated_count: 0, live_count: 0, items: [] };
+}
+
+export async function clearCheckedGroceryItems(): Promise<{ removed: number }> {
+  if (!isLocalOnlySession()) {
+    try {
+      const res = await apiFetch<{ removed: number }>('/api/grocery/clear-checked', { method: 'POST' });
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('grocery-updated'));
+      }
+      return res;
+    } catch (error) {
+      if (!useLocalFallback(error)) throw error;
+    }
+  }
+  const list = localGroceryList();
+  let removed = 0;
+  list.groups = list.groups.map((g) => {
+    const kept = g.items.filter((it) => !it.checked);
+    removed += g.items.length - kept.length;
+    return { ...g, items: kept };
+  });
+  saveLocalGroceryList(list);
+  return { removed };
 }
 
 export async function addGroceryItem(

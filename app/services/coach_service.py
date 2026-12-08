@@ -25,6 +25,7 @@ from typing import Any
 
 import httpx
 
+from app.cache.redis_cache import get_redis_cache
 from app.models.schemas import (
     CoachAgentType,
     CoachChatRequest,
@@ -34,7 +35,8 @@ from app.models.schemas import (
     MealEntry,
     UserProfile,
 )
-from app.services.rag_service import get_rag_service
+from app.services.rag_service import ALL_RAG_COLLECTIONS, get_rag_service
+from app.services.targets import calculate_targets
 from app.services.tts_service import get_tts_service, sanitize_for_speech
 
 log = logging.getLogger(__name__)
@@ -54,8 +56,17 @@ _OPENROUTER_MODELS_CACHE: dict[str, Any] = {
 
 
 def fetch_active_openrouter_models(timeout: float = 3.5) -> dict[str, list[str]]:
-    """Scrape and cache live active models from OpenRouter API with a 30-min TTL."""
+    """Scrape and cache live active models from OpenRouter API (Redis + L1, 30-min TTL)."""
     global _OPENROUTER_MODELS_CACHE
+    cache = get_redis_cache()
+    cached = cache.get("openrouter_models", "active_v1")
+    if isinstance(cached, dict) and cached.get("all_models"):
+        return {
+            "all_models": list(cached.get("all_models", [])),
+            "vision_models": list(cached.get("vision_models", [])),
+            "recent_models": list(cached.get("recent_models", [])),
+        }
+
     now = time.time()
     if now - _OPENROUTER_MODELS_CACHE["timestamp"] < 1800 and _OPENROUTER_MODELS_CACHE["all_models"]:
         return {
@@ -75,7 +86,6 @@ def fetch_active_openrouter_models(timeout: float = 3.5) -> dict[str, list[str]]
                 all_ids: list[str] = []
                 vision_ids: list[str] = []
 
-                # Sort by created timestamp descending to prioritize latest active models
                 sorted_by_recent = sorted(raw_data, key=lambda m: m.get("created", 0), reverse=True)
                 recent_ids: list[str] = []
                 for item in sorted_by_recent:
@@ -97,6 +107,16 @@ def fetch_active_openrouter_models(timeout: float = 3.5) -> dict[str, list[str]]
                     "vision_models": vision_ids,
                     "recent_models": recent_ids,
                 }
+                cache.set(
+                    "openrouter_models",
+                    "active_v1",
+                    {
+                        "all_models": all_ids,
+                        "vision_models": vision_ids,
+                        "recent_models": recent_ids,
+                    },
+                    ttl_s=1800,
+                )
                 log.info("Discovered %d active OpenRouter models (%d vision).", len(all_ids), len(vision_ids))
     except Exception as exc:
         log.info("OpenRouter active models query skipped: %s. Using baseline models.", exc)
@@ -351,35 +371,51 @@ class CoachService:
         query: str,
         profile: UserProfile | None,
     ) -> tuple[str, list[str]]:
-        """Query ChromaDB domain collections for clinical or recipe evidence."""
+        """Query hybrid multi-collection RAG with profile-aware reranking."""
         rag = get_rag_service()
         citations: list[str] = []
         contexts: list[str] = []
 
-        search_terms = query.lower()
         if _is_greeting(query):
             return "", []
 
-        collections_to_search: list[str] = []
-        if any(w in search_terms for w in ["glycemic", "গ্লাইসেমিক", "ডায়াবেটিস", "blood pressure", "রক্তচাপ", "লবণ", "sodium", "কিডনি", "kidney"]):
+        search_terms = query.lower()
+        collections_to_search: list[Any] = []
+        if any(w in search_terms for w in ["glycemic", "গ্লাইসেমিক", "ডায়াবেটিস", "diabetes", "blood pressure", "রক্তচাপ", "লবণ", "sodium", "কিডনি", "kidney", "কোলেস্টেরল", "cholesterol", "পানি", "water"]):
             collections_to_search.append("clinical_nutrition_guidelines")
-        if any(w in search_terms for w in ["তেল", "oil", "রান্না", "cooking", "রেসিপি", "recipe", "ইলিশ", "পোলাও", "খিচুড়ি", "বিরিয়ানি"]):
+        if any(w in search_terms for w in ["তেল", "oil", "রান্না", "cooking", "রেসিপি", "recipe", "ইলিশ", "পোলাও", "খিচুড়ি", "বিরিয়ানি", "ভর্তা", "ভাত", "rice", "ডাল", "dal"]):
             collections_to_search.append("bd_recipes_and_hidden_ingredients")
-        if any(w in search_terms for w in ["দাম", "বাজার", "price", "budget", "বাজেট", "মৌসুমি"]):
+        if any(w in search_terms for w in ["দাম", "বাজার", "price", "budget", "বাজেট", "মৌসুমি", "seasonal", "grocery"]):
             collections_to_search.append("bd_market_and_seasonal_produce")
+        if any(w in search_terms for w in ["pran", "aarong", "radhuni", "noodles", "নুডলস", "বিস্কুট", "biscuit", "chanachur", "চানাচুর", "packaged", "প্যাকেট", "drink", "juice"]):
+            collections_to_search.append("packaged_food_facts_bd")
 
         if not collections_to_search:
-            collections_to_search = ["clinical_nutrition_guidelines", "bd_recipes_and_hidden_ingredients"]
+            collections_to_search = list(ALL_RAG_COLLECTIONS)
 
-        for col_name in collections_to_search[:2]:
-            try:
-                chunks = rag.query(collection_name=col_name, query_text=query or "nutrition guidance", top_k=2)
-                for chunk in chunks:
-                    contexts.append(chunk.document)
-                    if chunk.citation and chunk.citation not in citations:
-                        citations.append(chunk.citation)
-            except Exception as e:
-                log.warning("RAG retrieval failed for collection %s: %s", col_name, e)
+        profile_tags: list[str] = []
+        if profile:
+            if profile.goals.diabetic:
+                profile_tags.append("diabetic")
+            if profile.goals.protein:
+                profile_tags.append("high_protein")
+            for cond in profile.medical_conditions or []:
+                if cond and cond != "none":
+                    profile_tags.append(cond)
+
+        try:
+            chunks = rag.query_multi(
+                query_text=query or "nutrition guidance",
+                collections=collections_to_search,
+                top_k=4,
+                profile_tags=profile_tags,
+            )
+            for chunk in chunks:
+                contexts.append(chunk.document)
+                if chunk.citation and chunk.citation not in citations:
+                    citations.append(chunk.citation)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Hybrid multi-collection RAG retrieval failed: %s", exc)
 
         joined_context = "\n---\n".join(contexts) if contexts else ""
         return joined_context, citations
@@ -395,23 +431,31 @@ class CoachService:
         base = SCIENTIST_SYSTEM_PROMPT if agent_type == "scientist" else BEHAVIORAL_SYSTEM_PROMPT
         sections: list[str] = [base]
 
-        target_kcal = 2000
+        calc = calculate_targets(user_profile)
+        daily = calc["daily"]
+        per_meal = calc["per_meal"]
+        target_kcal = round(daily.kcal)
+
         if user_profile:
-            conds = ", ".join(user_profile.medical_conditions) or "none"
+            conds = ", ".join(c for c in (user_profile.medical_conditions or []) if c != "none") or "none"
             allergens = ", ".join(user_profile.allergens) or "none"
-            target_kcal = int(user_profile.daily_kcal_target or 2000)
-            budget_str = f"৳{int(user_profile.budget)} BDT" if (user_profile.budget and user_profile.budget > 0) else "Not set"
+            prefs = ", ".join(user_profile.preferences) or "none"
+            budget_str = f"৳{int(user_profile.budget)} BDT/day (৳{int(user_profile.budget * 7)}/wk)" if (user_profile.budget and user_profile.budget > 0) else "Not set"
             sections.append(
                 f"\n[ACTIVE USER DATABASE SNAPSHOT]\n"
                 f"- Name: {user_profile.name or 'User'}\n"
-                f"- Age: {user_profile.age or 28}, Sex: {user_profile.sex or 'male'}\n"
-                f"- Weight: {user_profile.weight_kg or 70} kg, Height: {user_profile.height_cm or 172} cm\n"
-                f"- Goal: {user_profile.goal or 'maintain'}, Activity: {user_profile.activity_level or 'moderate'}\n"
+                f"- Age: {user_profile.age or 'unset'}, Sex: {user_profile.sex or 'unset'}\n"
+                f"- Weight: {user_profile.weight_kg or 'unset'} kg, Height: {user_profile.height_cm or 'unset'} cm\n"
+                f"- BMI: {calc['bmi']} ({calc['bmi_category']}), BMR: {round(calc['bmr'])} kcal, TDEE: {round(calc['tdee'])} kcal\n"
+                f"- Goal: {user_profile.goal or 'maintain'} (rate: {user_profile.target_rate_kg_per_week or 0.5} kg/wk), Activity: {user_profile.activity_level or 'moderate'}\n"
+                f"- Meals/Day: {calc['meals_per_day']}, Household Servings: {user_profile.serving}\n"
                 f"- Target Kcal: {target_kcal} kcal/day\n"
-                f"- Diet: {user_profile.diet_type or 'Not set'}\n"
+                f"- Daily Targets: Protein {daily.protein}g | Carbs {daily.carbs}g | Fat {daily.fat}g | Fiber {daily.fiber}g | Sodium <= {round(daily.sodium)}mg | Sugar <= {daily.sugar}g | Water {calc['hydration_ml']} mL\n"
+                f"- Per-Meal Targets: {round(per_meal.kcal)} kcal | Protein {per_meal.protein}g | Carbs {per_meal.carbs}g | Fat {per_meal.fat}g | Sodium <= {round(per_meal.sodium)}mg\n"
+                f"- Diet: {user_profile.diet_type or 'Not set'} (Prefs: {prefs})\n"
                 f"- Medical conditions: {conds}\n"
-                f"- Allergens: {allergens}\n"
-                f"- Daily Food Budget: {budget_str}\n"
+                f"- Allergens (STRICT AVOID): {allergens}\n"
+                f"- Food Budget: {budget_str}\n"
             )
 
         if recent_meals and len(recent_meals) > 0:
@@ -765,19 +809,30 @@ class CoachService:
                     "[Source: WHO/ICMR Cardiovascular Dietary Guidelines]"
                 )
 
-            # Generic scientist reply
+            # Generic scientist reply grounded in user's dynamic profile targets
+            calc = calculate_targets(profile)
+            daily = calc["daily"]
+            per_meal = calc["per_meal"]
+            rag_snippet = f"\n\n📚 **Reference Note:** {rag_context.split('---')[0].strip()[:260]}" if rag_context else ""
             if is_bn:
                 return (
-                    "🔬 **পুষ্টি বিজ্ঞানীর পরামর্শ:**\n\n"
-                    "আপনার স্বাস্থ্য লক্ষ্য ও ক্লিনিক্যাল প্রোফাইল অনুযায়ী খাদ্য উপাদানগুলোর ভারসাম্য বজায় রাখা অত্যন্ত গুরুত্বপূর্ণ। "
-                    "দৈনিক ক্যালোরি বাজেটের মধ্যে প্রোটিন ২৫-৩০%, জটিল কার্বোহাইড্রেট ৪৫-৫০% এবং স্বাস্থ্যকর ফ্যাট ২০-২৫% বণ্টন নিশ্চিত করুন। "
-                    "প্রক্রিয়াজাত চিনি ও অতিরিক্ত লবণ পরিহার করে প্রাকৃতিক খাদ্য উপাদান গ্রহণ বিপাকীয় স্বাস্থ্য উন্নত রাখবে।\n\n"
+                    "🔬 **পুষ্টি বিজ্ঞানীর ব্যক্তিগত পরামর্শ:**\n\n"
+                    f"আপনার প্রোফাইল অনুযায়ী দৈনিক লক্ষ্য **{round(daily.kcal)} কিলোক্যালরি** "
+                    f"(প্রোটিন {round(daily.protein)} গ্রাম, কার্বোহাইড্রেট {round(daily.carbs)} গ্রাম, ফ্যাট {round(daily.fat)} গ্রাম, "
+                    f"আঁশ {round(daily.fiber)} গ্রাম, সোডিয়াম সর্বোচ্চ {round(daily.sodium)} মিগ্রা, চিনি সর্বোচ্চ {round(daily.sugar)} গ্রাম) "
+                    f"এবং প্রতি বেলায় প্রায় **{round(per_meal.kcal)} কিলোক্যালরি** ও দৈনিক **{calc['hydration_ml']} মি.লি.** পানি।\n\n"
+                    "প্রক্রিয়াজাত চিনি ও অতিরিক্ত লবণ কমিয়ে প্রাকৃতিক পূর্ণশস্য, ডাল, মাছ ও শাকসবজি গ্রহণ করলে আপনার লক্ষ্য সহজেই অর্জিত হবে।"
+                    f"{rag_snippet}\n\n"
                     "[উৎস: BIRDEM ও ADA Guidelines]"
                 )
             return (
-                "🔬 **Clinical Nutritionist Guidance:**\n\n"
-                "According to metabolic biochemistry standards, maintain a macro balance of 25–30% protein, 45–50% unrefined complex carbs, "
-                "and 20–25% healthy fats. Prioritize whole-food micronutrients while keeping added sodium under 1500mg daily.\n\n"
+                "🔬 **Personalized Clinical Nutritionist Guidance:**\n\n"
+                f"Based on your profile, your dynamic daily targets are **{round(daily.kcal)} kcal** "
+                f"(Protein {round(daily.protein)}g, Carbs {round(daily.carbs)}g, Fat {round(daily.fat)}g, "
+                f"Fiber {round(daily.fiber)}g, Sodium <= {round(daily.sodium)}mg, Sugar <= {round(daily.sugar)}g) "
+                f"— averaging **{round(per_meal.kcal)} kcal/meal** plus **{calc['hydration_ml']} mL** daily hydration.\n\n"
+                "Prioritize whole-food protein, complex low-GI carbs, and leafy fiber to stay aligned with your metabolic plan."
+                f"{rag_snippet}\n\n"
                 "[Source: BIRDEM & ADA Guidelines]"
             )
 

@@ -177,11 +177,13 @@ export default function CaptureScreen({
 
     const handleUpdate = () => refreshData();
     window.addEventListener('meal-history-updated', handleUpdate);
+    window.addEventListener('profile-updated', handleUpdate);
     window.addEventListener('storage', handleUpdate);
 
     return () => {
       cancelled = true;
       window.removeEventListener('meal-history-updated', handleUpdate);
+      window.removeEventListener('profile-updated', handleUpdate);
       window.removeEventListener('storage', handleUpdate);
     };
   }, []);

@@ -32,10 +32,14 @@ class Settings(BaseModel):
 
     # Limits & Cache TTLs
     max_request_bytes: int = 8 * 1024 * 1024
+    redis_url: str = Field(default_factory=lambda: os.environ.get("REDIS_URL", ""))
     sqlite_cache_path: str = Field(default_factory=lambda: os.environ.get("SQLITE_CACHE_PATH", "app/cache/cache.db"))
     chroma_cache_path: str = Field(default_factory=lambda: os.environ.get("CHROMA_CACHE_PATH", "app/cache/chroma"))
     vision_cache_ttl_s: int = Field(default_factory=lambda: int(os.environ.get("VISION_CACHE_TTL", str(7 * 24 * 3600))))
     nutrition_cache_ttl_s: int = Field(default_factory=lambda: int(os.environ.get("NUTRITION_CACHE_TTL", str(24 * 3600))))
+    rag_cache_ttl_s: int = Field(default_factory=lambda: int(os.environ.get("RAG_CACHE_TTL", "900")))
+    market_price_cache_ttl_s: int = Field(default_factory=lambda: int(os.environ.get("MARKET_PRICE_CACHE_TTL", "900")))
+    profile_cache_ttl_s: int = Field(default_factory=lambda: int(os.environ.get("PROFILE_CACHE_TTL", "300")))
 
     # State file
     state_path: str = Field(default_factory=lambda: os.environ.get("STATE_PATH", "app/state.json"))

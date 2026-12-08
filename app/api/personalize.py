@@ -18,12 +18,24 @@ from app.models.schemas import (
 )
 from app.services.targets import calculate_targets
 
-# A flagged nutrient is one the user's profile cares about.
-# Diabetic profiles care about sugar + fiber; everyone else sodium + fiber.
-_PROFILE_FOCUS: dict[bool, frozenset[str]] = {
-    True: frozenset({"sugar", "fiber"}),
-    False: frozenset({"sodium", "fiber"}),
-}
+
+def _focus_for_profile(profile: UserProfile) -> frozenset[str]:
+    """Derive active focus nutrients dynamically from the user's clinical conditions & goals."""
+    conditions = set(profile.medical_conditions or [])
+    is_diabetic = bool(
+        profile.goals.diabetic
+        or "diabetes_t1" in conditions
+        or "diabetes_t2" in conditions
+        or "prediabetes" in conditions
+    )
+    focus: set[str] = {"fiber"}
+    if is_diabetic:
+        focus.add("sugar")
+    if "hypertension" in conditions or "kidney" in conditions or not is_diabetic:
+        focus.add("sodium")
+    if profile.goals.protein or "kidney" in conditions:
+        focus.add("protein")
+    return frozenset(focus)
 
 
 @dataclass(frozen=True)
@@ -33,13 +45,14 @@ class _Rule:
     low_threshold: float | None  # below this → "good" tone with low-reason
     warn_share: float  # meal-over + share ≥ this → "warn" tone with high-reason
     unit: str  # "g" or "mg" — formats the interpolation
-    high_reason: str  # template; rendered with {name}, {amount}, {pct}
+    high_reason: str  # template; rendered with {name}, {amount}, {pct}, {target}
     low_reason: str | None  # template; None means "no low-reason comment"
 
 
 def _get_dynamic_rules(profile: UserProfile | None) -> list[_Rule]:
     calc = calculate_targets(profile)
     daily = calc["daily"]
+    per_meal = calc["per_meal"]
     return [
         _Rule(
             nutrient="sodium",
@@ -47,35 +60,35 @@ def _get_dynamic_rules(profile: UserProfile | None) -> list[_Rule]:
             low_threshold=None,
             warn_share=0.30,
             unit="mg",
-            high_reason="{name} adds {amount}mg sodium — that's {pct}% of your daily cap in one item.",
+            high_reason="{name} adds {amount}mg sodium — that's {pct}% of your {target}mg daily cap in one item.",
             low_reason=None,
         ),
         _Rule(
             nutrient="sugar",
             threshold=daily.sugar,
-            low_threshold=daily.sugar * 0.6,
+            low_threshold=round(daily.sugar * 0.6, 1),
             warn_share=0.30,
             unit="g",
-            high_reason="{name} brings {amount}g of sugar — a notable spike for your target.",
-            low_reason="{name} contributes only ~{amount}g of sugar — well within your target.",
+            high_reason="{name} brings {amount}g of sugar — exceeding your {target}g daily target.",
+            low_reason="{name} contributes only ~{amount}g of sugar — well within your {target}g daily target.",
         ),
         _Rule(
             nutrient="fiber",
             threshold=daily.fiber,
-            low_threshold=12.0,
+            low_threshold=round(daily.fiber * 0.4, 1),
             warn_share=0.30,
             unit="g",
-            high_reason="{name} is a solid fiber source at {amount}g — pulls the meal toward target.",
-            low_reason="{name} contributes only ~{amount}g fiber — the meal falls short of your daily target. Add whole grains or legumes.",
+            high_reason="{name} is a solid fiber source at {amount}g — pulls the meal toward your {target}g target.",
+            low_reason="{name} contributes only ~{amount}g fiber — the meal falls short of your {target}g daily target. Add whole grains or legumes.",
         ),
         _Rule(
             nutrient="protein",
             threshold=daily.protein,
-            low_threshold=None,
+            low_threshold=round(per_meal.protein * 0.6, 1),
             warn_share=0.30,
             unit="g",
-            high_reason="{name} delivers {amount}g of protein — strong for a single dish.",
-            low_reason="{name} is light on protein (~{amount}g) — consider adding dal, eggs, or paneer.",
+            high_reason="{name} delivers {amount}g of protein — strong against your {target}g daily target.",
+            low_reason="{name} is light on protein (~{amount}g vs {target}g daily target) — consider adding dal, eggs, or fish.",
         ),
     ]
 
@@ -95,13 +108,13 @@ def compute_contributions(
     """
     if profile is None:
         return []
-    focus = _PROFILE_FOCUS[profile.goals.diabetic]
+    focus = _focus_for_profile(profile)
 
     rules = _get_dynamic_rules(profile)
     # Per-nutrient meal totals — exclude items whose nutrition we
     # couldn't resolve (they'd just add noise to the share calc).
     totals: dict[str, float] = {
-        r.nutrient: sum(_amount(it, r.nutrient) for it in resolved)
+        r.nutrient: sum(_amount(it, r.nutrient) for it in resolved if it.nutrition is not None)
         for r in rules
         if r.nutrient in focus
     }
@@ -151,7 +164,10 @@ def _build(
     amount_str = (
         str(round(amount)) if rule.unit == "mg" else str(round(amount, 1))
     )
-    kwargs: dict[str, object] = {"name": item.name, "amount": amount_str}
+    target_str = (
+        str(round(rule.threshold)) if rule.unit == "mg" else str(round(rule.threshold, 1))
+    )
+    kwargs: dict[str, object] = {"name": item.name, "amount": amount_str, "target": target_str}
     if tone == "warn":
         kwargs["pct"] = (
             round((amount / rule.threshold) * 100) if rule.threshold > 0 else 0

@@ -27,11 +27,48 @@ export interface BiometricsBreakdown {
   deficitOrSurplus: number;
   safetyFloor: number;
   isFloored: boolean;
+  bmi: number;
+  bmiCategory: 'underweight' | 'normal' | 'overweight_risk' | 'overweight' | 'obese';
+  hydrationMl: number;
   explanation: string;
 }
 
+export function calculateBmi(weightKg: number, heightCm: number): {
+  bmi: number;
+  category: BiometricsBreakdown['bmiCategory'];
+} {
+  const w = Math.max(10, weightKg);
+  const hM = Math.max(0.5, heightCm / 100);
+  const bmi = Math.round((w / (hM * hM)) * 10) / 10;
+  let category: BiometricsBreakdown['bmiCategory'] = 'normal';
+  if (bmi < 18.5) category = 'underweight';
+  else if (bmi < 23.0) category = 'normal';
+  else if (bmi < 25.0) category = 'overweight_risk';
+  else if (bmi < 30.0) category = 'overweight';
+  else category = 'obese';
+  return { bmi, category };
+}
+
+export function calculateHydrationMl(
+  weightKg: number,
+  activityLevel: ActivityLevel = 'moderate',
+  age = 30,
+): number {
+  const w = Math.max(10, weightKg);
+  const basePerKg = age < 14 ? 40 : 35;
+  const bonusMap: Record<ActivityLevel, number> = {
+    sedentary: 0,
+    light: 200,
+    moderate: 350,
+    active: 550,
+    very_active: 750,
+  };
+  const raw = w * basePerKg + (bonusMap[activityLevel] ?? 0);
+  return Math.round(Math.max(1000, Math.min(5000, raw)) / 50) * 50;
+}
+
 /**
- * Calculates BMR (Mifflin-St Jeor), TDEE, and safe daily calorie recommendation.
+ * Calculates BMR (Mifflin-St Jeor), TDEE, BMI, hydration, and safe daily calorie recommendation.
  * Mirrors `app/services/targets.py` on the client.
  */
 export function calculateBiometricsBreakdown(
@@ -81,11 +118,14 @@ export function calculateBiometricsBreakdown(
   }
 
   let recommended = tdee + delta;
-  const floor = age < 12 ? 1000 : sex === 'female' ? 1200 : 1500;
+  const floor = age < 12 ? 1000 : sex === 'female' ? 1200 : sex === 'male' ? 1500 : 1350;
   const isFloored = recommended < floor;
   if (isFloored) {
     recommended = floor;
   }
+
+  const { bmi, category: bmiCategory } = calculateBmi(weight, height);
+  const hydrationMl = calculateHydrationMl(weight, activity, age);
 
   const actMapBn: Record<string, string> = {
     sedentary: 'বসে কাজ',
@@ -129,11 +169,14 @@ export function calculateBiometricsBreakdown(
     deficitOrSurplus: delta,
     safetyFloor: floor,
     isFloored,
+    bmi,
+    bmiCategory,
+    hydrationMl,
     explanation,
   };
 }
 
-// ── Dynamic Target Engine (Client mirror) ──────────────────────────────
+// ── Dynamic Target Engine (Client mirror of app/services/targets.py) ────
 
 export function getDynamicTargets(profile?: UserProfile | null): MacroTargets {
   if (!profile) return { ...MOCK_TARGETS };
@@ -144,21 +187,23 @@ export function getDynamicTargets(profile?: UserProfile | null): MacroTargets {
   const height = profile.heightCm ?? 168;
   const activity = profile.activityLevel ?? 'sedentary';
   const goal = profile.goal ?? 'maintain';
+  const rate = Math.max(0, Math.min(1.0, profile.targetRateKgPerWeek ?? 0.5));
   const conditions = profile.medicalConditions ?? [];
   const isDiabetic =
     conditions.includes('diabetes_t1') ||
     conditions.includes('diabetes_t2') ||
-    conditions.includes('prediabetes') ||
     !!profile.goals.diabetic;
+  const isPrediabetic = conditions.includes('prediabetes');
   const isHypertensive = conditions.includes('hypertension');
   const isKidney = conditions.includes('kidney');
+  const isHighCholesterol = conditions.includes('high_cholesterol');
   const isHighProtein = !!profile.goals.protein;
 
   // BMR via Mifflin-St Jeor
   let offset = -78;
   if (sex === 'male') offset = 5;
   else if (sex === 'female') offset = -161;
-  const bmr = 10 * weight + 6.25 * height - 5 * age + offset;
+  const bmr = Math.max(600, 10 * weight + 6.25 * height - 5 * age + offset);
 
   // TDEE via activity factor
   const activityMultipliers: Record<string, number> = {
@@ -170,23 +215,24 @@ export function getDynamicTargets(profile?: UserProfile | null): MacroTargets {
   };
   const tdee = bmr * (activityMultipliers[activity] ?? 1.2);
 
-  // Calorie target
+  // Calorie target derived from targetRateKgPerWeek (1 kg fat ~= 7700 kcal)
   let calories = tdee;
+  const dailyDelta = (rate * 7700) / 7;
   if (goal === 'lose') {
-    calories -= 500;
+    calories -= Math.min(1000, dailyDelta);
   } else if (goal === 'gain') {
-    calories += 400;
+    calories += Math.min(750, dailyDelta);
   }
 
   // Clinical safety floors
-  const floor = age < 12 ? 1000 : sex === 'female' ? 1200 : 1500;
+  const floor = age < 12 ? 1000 : sex === 'female' ? 1200 : sex === 'male' ? 1500 : 1350;
   calories = Math.max(floor, calories);
 
   if (profile.dailyKcalTarget && profile.dailyKcalTarget > 500) {
     calories = profile.dailyKcalTarget;
   }
 
-  // Macro split
+  // Macro split (mirrors app/services/targets.py)
   let carbPct = 0.5;
   let protPct = 0.2;
   let fatPct = 0.3;
@@ -194,10 +240,18 @@ export function getDynamicTargets(profile?: UserProfile | null): MacroTargets {
     carbPct = 0.38;
     protPct = 0.25;
     fatPct = 0.37;
+  } else if (isPrediabetic) {
+    carbPct = 0.40;
+    protPct = 0.24;
+    fatPct = 0.36;
   } else if (isHighProtein) {
     carbPct = 0.4;
     protPct = 0.32;
     fatPct = 0.28;
+  } else if (isHighCholesterol) {
+    carbPct = 0.52;
+    protPct = 0.23;
+    fatPct = 0.25;
   }
 
   let proteinG = Math.round((calories * protPct) / 4);
@@ -212,7 +266,7 @@ export function getDynamicTargets(profile?: UserProfile | null): MacroTargets {
   let fiberG = Math.round((calories / 1000) * 14);
   if (age < 14) {
     fiberG = Math.min(age + 5, fiberG);
-  } else if (isDiabetic) {
+  } else if (isDiabetic || isPrediabetic || isHighCholesterol) {
     fiberG = Math.max(30, fiberG);
   }
 
@@ -222,10 +276,12 @@ export function getDynamicTargets(profile?: UserProfile | null): MacroTargets {
     sodiumMg = 1500;
   } else if (age < 8) {
     sodiumMg = 1200;
+  } else if (age < 14) {
+    sodiumMg = 1500;
   }
 
   // Sugar
-  const sugarPct = isDiabetic ? 0.05 : 0.1;
+  const sugarPct = (isDiabetic || isPrediabetic) ? 0.05 : 0.1;
   const sugarG = Math.round((calories * sugarPct) / 4);
 
   return {
@@ -239,30 +295,55 @@ export function getDynamicTargets(profile?: UserProfile | null): MacroTargets {
   };
 }
 
+/** Per-meal targets scaled dynamically by the user's configured `mealsPerDay`. */
+export function getPerMealTargets(profile?: UserProfile | null): MacroTargets {
+  const daily = getDynamicTargets(profile);
+  const meals = Math.max(1, profile?.mealsPerDay ?? 3);
+  return {
+    kcal: Math.round(daily.kcal / meals),
+    protein: Math.round((daily.protein / meals) * 10) / 10,
+    carbs: Math.round((daily.carbs / meals) * 10) / 10,
+    fat: Math.round((daily.fat / meals) * 10) / 10,
+    fiber: Math.round((daily.fiber / meals) * 10) / 10,
+    sodium: Math.round(daily.sodium / meals),
+    sugar: Math.round((daily.sugar / meals) * 10) / 10,
+  };
+}
+
 // ── Nutrient focus per profile ──────────────────────────────────────────
-// Diabetic profiles care about sugar + fiber; everyone else sodium + fiber.
-function focusFor(diabetic: boolean): ReadonlySet<string> {
-  return diabetic ? new Set(['sugar', 'fiber']) : new Set(['sodium', 'fiber']);
+function focusForProfile(profile: UserProfile): ReadonlySet<string> {
+  const conditions = profile.medicalConditions ?? [];
+  const isDiabetic =
+    !!profile.goals.diabetic ||
+    conditions.includes('diabetes_t1') ||
+    conditions.includes('diabetes_t2') ||
+    conditions.includes('prediabetes');
+  const set = new Set<string>(['fiber']);
+  if (isDiabetic) set.add('sugar');
+  if (conditions.includes('hypertension') || conditions.includes('kidney') || !isDiabetic) {
+    set.add('sodium');
+  }
+  if (profile.goals.protein || conditions.includes('kidney')) {
+    set.add('protein');
+  }
+  return set;
 }
 
 export function isNutrientFocused(nutrient: string, profile: UserProfile | null | undefined): boolean {
   if (!profile) return false;
-  return focusFor(profile.goals.diabetic).has(nutrient);
+  return focusForProfile(profile).has(nutrient);
 }
 
 /** The list of flagged nutrients to render on NutrientsScreen (the "Why these flags?" strip). */
 export function focusedNutrients(profile: UserProfile | null | undefined): ReadonlyArray<{ nutrient: 'sodium' | 'sugar' | 'fiber'; threshold: number }> {
   if (!profile) return [];
   const targets = getDynamicTargets(profile);
-  return profile.goals.diabetic
-    ? [
-        { nutrient: 'sugar', threshold: targets.sugar },
-        { nutrient: 'fiber', threshold: targets.fiber },
-      ]
-    : [
-        { nutrient: 'sodium', threshold: targets.sodium },
-        { nutrient: 'fiber', threshold: targets.fiber },
-      ];
+  const focus = focusForProfile(profile);
+  const out: Array<{ nutrient: 'sodium' | 'sugar' | 'fiber'; threshold: number }> = [];
+  if (focus.has('sugar')) out.push({ nutrient: 'sugar', threshold: targets.sugar });
+  if (focus.has('sodium')) out.push({ nutrient: 'sodium', threshold: targets.sodium });
+  if (focus.has('fiber')) out.push({ nutrient: 'fiber', threshold: targets.fiber });
+  return out;
 }
 
 // ── Flag rules (the SHAP-style contribution engine) ─────────────────────
@@ -478,14 +559,60 @@ export function mealTotals<T extends { nutrition: NutritionFacts | null; grams: 
   return totals;
 }
 
-/** Build a per-nutrient list of contributions, applying the rule table + profile focus. */
+export function buildDynamicFlagRules(profile: UserProfile | null | undefined): readonly FlagRule[] {
+  const targets = getDynamicTargets(profile);
+  const perMeal = getPerMealTargets(profile);
+  return [
+    {
+      nutrient: 'sodium',
+      threshold: targets.sodium,
+      unit: 'mg',
+      reasonIfHigh: (n, a) =>
+        `${n} adds ${Math.round(a)}mg sodium — that's ${Math.round((a / Math.max(1, targets.sodium)) * 100)}% of your ${Math.round(targets.sodium)}mg daily cap in one item.`,
+    },
+    {
+      nutrient: 'sugar',
+      threshold: targets.sugar,
+      unit: 'g',
+      reasonIfHigh: (n, a) =>
+        `${n} brings ${a.toFixed(1)}g of sugar — exceeding your ${targets.sugar}g daily target.`,
+      reasonIfLow: (n, a) =>
+        `${n} contributes only ~${a.toFixed(1)}g of sugar — well within your ${targets.sugar}g daily target.`,
+      lowThreshold: Math.round(targets.sugar * 0.6 * 10) / 10,
+    },
+    {
+      nutrient: 'fiber',
+      threshold: targets.fiber,
+      unit: 'g',
+      reasonIfHigh: (n, a) =>
+        `${n} is a solid fiber source at ${a.toFixed(1)}g — pulls the meal toward your ${targets.fiber}g daily target.`,
+      reasonIfLow: (n, a) =>
+        `${n} contributes only ~${a.toFixed(1)}g fiber — the meal falls short of your ${targets.fiber}g daily target. Add whole grains or legumes next time.`,
+      lowThreshold: Math.round(targets.fiber * 0.4 * 10) / 10,
+    },
+    {
+      nutrient: 'protein',
+      threshold: targets.protein,
+      unit: 'g',
+      reasonIfHigh: (n, a) =>
+        `${n} delivers ${a.toFixed(1)}g of protein — strong against your ${targets.protein}g daily target.`,
+      reasonIfLow: (n, a) =>
+        `${n} is light on protein (~${a.toFixed(1)}g vs ${perMeal.protein}g/meal target) — consider adding dal, eggs, or fish.`,
+      lowThreshold: Math.round(perMeal.protein * 0.6 * 10) / 10,
+    },
+  ];
+}
+
+/** Build a per-nutrient list of contributions, applying profile-derived dynamic rules. */
 export function buildContributions(
   resolved: ReadonlyArray<{ name: string; grams: number; nutrition: NutritionFacts | null }>,
   totals: Record<string, number>,
   profile: UserProfile | null | undefined,
 ): NutrientContribution[] {
+  if (!profile) return [];
+  const rules = buildDynamicFlagRules(profile);
   const out: NutrientContribution[] = [];
-  for (const rule of FLAG_RULES) {
+  for (const rule of rules) {
     if (!isNutrientFocused(rule.nutrient, profile)) continue;
     const total = totals[rule.nutrient] ?? 0;
     const mealOver = total > rule.threshold;

@@ -70,7 +70,7 @@ export default function RevenueCurveChart({
   dailyTarget,
   mealsLogged = 1,
   subtitle,
-  macros = { protein: 94, carbs: 71, fat: 39 },
+  macros = { protein: 0, carbs: 0, fat: 0 },
   showMacroChips = true,
   title,
   className,
@@ -121,8 +121,8 @@ export default function RevenueCurveChart({
   const plotHeight = VIEW_HEIGHT - MARGIN_TOP - MARGIN_BOTTOM;
   const yBaseline = MARGIN_TOP + plotHeight;
 
-  // Adaptive scale bounds
-  const targetKcal = Math.max(1200, dailyTarget || 2000);
+  // Adaptive scale bounds (supports pediatric 1000 kcal targets cleanly)
+  const targetKcal = Math.max(800, dailyTarget || 2000);
   const activeKcal = Math.max(0, currentKcal || 0);
   const maxY = Math.max(2500, Math.ceil(Math.max(targetKcal, activeKcal) * 1.15 / 500) * 500);
 

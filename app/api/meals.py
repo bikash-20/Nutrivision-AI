@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.api.auth import require_current_user
+from app.cache.redis_cache import get_redis_cache
 from app.models.schemas import (
     AuthSession,
     DetectedItem,
@@ -23,6 +24,13 @@ from app.services.state import State, get_state
 from app.services.targets import resolve_daily_kcal_target
 
 router = APIRouter(prefix="/api/meals", tags=["meals"])
+
+
+def _invalidate_user_meal_cache(state: State, email: str) -> None:
+    cache = get_redis_cache()
+    key = f"{id(state)}:{email.lower().strip()}"
+    cache.delete("today_summary", key)
+    cache.delete("user_stats", key)
 
 
 # ── Request bodies ──────────────────────────────────────────────────────
@@ -62,13 +70,15 @@ def update_latest_meal(
     state: State = Depends(get_state),
 ) -> MealEntry | None:
     """Update items, totals, label, or review_status on the authenticated user's latest meal."""
-    return state.update_user_latest_meal(
+    updated = state.update_user_latest_meal(
         current_user.email,
         label=body.label,
         items=body.items,
         totals=body.totals,
         review_status=body.review_status,
     )
+    _invalidate_user_meal_cache(state, current_user.email)
+    return updated
 
 
 @router.post("", response_model=MealEntry, status_code=status.HTTP_201_CREATED)
@@ -78,7 +88,7 @@ def save_meal(
     state: State = Depends(get_state),
 ) -> MealEntry:
     """Append a new meal entry for the authenticated user."""
-    return state.add_user_meal(
+    entry = state.add_user_meal(
         current_user.email,
         label=body.label,
         items=body.items,
@@ -86,6 +96,8 @@ def save_meal(
         photo_url=body.photo_url,
         active_goals=body.active_goals,
     )
+    _invalidate_user_meal_cache(state, current_user.email)
+    return entry
 
 
 @router.get("", response_model=list[MealEntry])
@@ -105,6 +117,7 @@ def delete_meal(
 ) -> None:
     try:
         state.delete_user_meal(current_user.email, meal_id)
+        _invalidate_user_meal_cache(state, current_user.email)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -114,12 +127,21 @@ def get_today_summary(
     current_user: AuthSession = Depends(require_current_user),
     state: State = Depends(get_state),
 ) -> TodaySummary:
-    """Aggregate today's meals for the authenticated user."""
-    meals = state.list_user_meals(current_user.email)
+    """Aggregate today's meals for the authenticated user (Redis-cached)."""
+    cache = get_redis_cache()
     today_prefix = datetime.now(UTC).date().isoformat()
+    cache_key = f"{id(state)}:{current_user.email.lower().strip()}"
+    cached = cache.get("today_summary", cache_key)
+    if isinstance(cached, dict) and cached.get("_date") == today_prefix:
+        try:
+            return TodaySummary.model_validate(cached["summary"])
+        except Exception:
+            cache.delete("today_summary", cache_key)
+
+    meals = state.list_user_meals(current_user.email)
     today = [m for m in meals if m.date.startswith(today_prefix)]
     user_profile = state.get_user_profile(current_user.email)
-    return TodaySummary(
+    summary = TodaySummary(
         meals_logged=len(today),
         total_kcal=sum(m.totals.kcal for m in today),
         total_protein=sum(m.totals.protein for m in today),
@@ -127,6 +149,13 @@ def get_today_summary(
         total_fat=sum(m.totals.fat for m in today),
         daily_kcal_target=resolve_daily_kcal_target(user_profile),
     )
+    cache.set(
+        "today_summary",
+        cache_key,
+        {"_date": today_prefix, "summary": summary.model_dump(mode="json")},
+        ttl_s=60,
+    )
+    return summary
 
 
 

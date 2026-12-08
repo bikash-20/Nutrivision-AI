@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
-import { Edit3, LogOut, Minus, Plus, RotateCcw, Zap } from 'lucide-react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { Droplets, Edit3, LogOut, RotateCcw, Sparkles, Zap } from 'lucide-react';
 import { T } from '../../data';
 import { useTokens } from '../../theme/useTokens';
 import type {
@@ -18,17 +18,28 @@ import type {
   UserStats,
   WeightUnit,
 } from '../../types/schemas';
-import { DAILY_KCAL_TARGET_DEFAULT } from '../../types/schemas';
 import { DEFAULT_PROFILE, updateProfile, getUserStats } from '../../lib/api';
 import { logout } from '../../lib/auth';
 import { LocalizedContent, useLanguage } from '../../i18n/LanguageContext';
 import { cmToFtIn, ftInToCm, kgToLb, lbToKg } from '../../lib/units';
 import { toBengaliDigits } from '../../lib/format';
-import { calculateBiometricsBreakdown } from '../../lib/personalize';
+import { calculateBiometricsBreakdown, getDynamicTargets, getPerMealTargets } from '../../lib/personalize';
 import Pill from '../Pill';
 import Chip from '../Chip';
 import SectionLabel from '../SectionLabel';
 import ThemeToggle from '../ThemeToggle';
+
+/** Convert Bengali digits (০-৯) to ASCII digits so users can type naturally in either script. */
+function parseLocalizedNumber(raw: string): number | null {
+  const bnDigits = '০১২৩৪৫৬৭৮৯';
+  const normalized = raw
+    .trim()
+    .replace(/[০-৯]/g, (ch) => String(bnDigits.indexOf(ch)))
+    .replace(/,/g, '');
+  if (!normalized) return null;
+  const num = Number(normalized);
+  return Number.isFinite(num) ? num : null;
+}
 
 interface UnifiedDietRule {
   key: DietType;
@@ -49,7 +60,8 @@ const UNIFIED_CLINICAL_GOALS = [
     id: 'diabetic',
     label: 'Diabetic Friendly',
     labelBn: 'ডায়াবেটিস নিয়ন্ত্রণ',
-    isActive: (g: HealthGoals, c: MedicalCondition[]) => !!g.diabetic || c.includes('diabetes_t2') || c.includes('prediabetes'),
+    isActive: (g: HealthGoals, c: MedicalCondition[]) =>
+      !!g.diabetic || c.includes('diabetes_t2') || c.includes('diabetes_t1') || c.includes('prediabetes'),
     toggle: (
       setG: React.Dispatch<React.SetStateAction<HealthGoals>>,
       setC: React.Dispatch<React.SetStateAction<MedicalCondition[]>>,
@@ -79,6 +91,42 @@ const UNIFIED_CLINICAL_GOALS = [
           return without.length === 0 ? ['none'] : without;
         }
         return [...without, 'hypertension'];
+      });
+    },
+  },
+  {
+    id: 'high_cholesterol',
+    label: 'Cholesterol Watch',
+    labelBn: 'কোলেস্টেরল নিয়ন্ত্রণ',
+    isActive: (_g: HealthGoals, c: MedicalCondition[]) => c.includes('high_cholesterol'),
+    toggle: (
+      _setG: React.Dispatch<React.SetStateAction<HealthGoals>>,
+      setC: React.Dispatch<React.SetStateAction<MedicalCondition[]>>,
+    ) => {
+      setC((prev) => {
+        const without = prev.filter((x) => x !== 'high_cholesterol' && x !== 'none');
+        if (prev.includes('high_cholesterol')) {
+          return without.length === 0 ? ['none'] : without;
+        }
+        return [...without, 'high_cholesterol'];
+      });
+    },
+  },
+  {
+    id: 'kidney',
+    label: 'Renal / Kidney Care',
+    labelBn: 'কিডনি সুরক্ষা',
+    isActive: (_g: HealthGoals, c: MedicalCondition[]) => c.includes('kidney'),
+    toggle: (
+      _setG: React.Dispatch<React.SetStateAction<HealthGoals>>,
+      setC: React.Dispatch<React.SetStateAction<MedicalCondition[]>>,
+    ) => {
+      setC((prev) => {
+        const without = prev.filter((x) => x !== 'kidney' && x !== 'none');
+        if (prev.includes('kidney')) {
+          return without.length === 0 ? ['none'] : without;
+        }
+        return [...without, 'kidney'];
       });
     },
   },
@@ -150,6 +198,14 @@ const TARGET_RATES = [
   { value: 1.0, label: '1.0 kg/wk', labelBn: '১.০ কেজি/সপ্তাহ (সর্বোচ্চ)' },
 ];
 
+const BMI_LABELS: Record<string, { en: string; bn: string; color: string }> = {
+  underweight: { en: 'Underweight', bn: 'কম ওজন', color: '#D97706' },
+  normal: { en: 'Healthy', bn: 'স্বাভাবিক', color: '#16A34A' },
+  overweight_risk: { en: 'S. Asian Risk', bn: 'ঝুঁকিপূর্ণ ওজন', color: '#D97706' },
+  overweight: { en: 'Overweight', bn: 'অতিরিক্ত ওজন', color: '#EA580C' },
+  obese: { en: 'Obese', bn: 'স্থূলতা', color: '#DC2626' },
+};
+
 const toggleIn = (setState: React.Dispatch<React.SetStateAction<Record<string, boolean>>>) =>
   (k: string) => setState((s) => ({ ...s, [k]: !s[k] }));
 
@@ -196,26 +252,45 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
     ),
   );
   const [budget, setBudget] = useState<number | null>(profile.budget ?? null);
-  const [serving, setServing] = useState(profile.serving);
-  const [dailyKcalTarget, setDailyKcalTarget] = useState<number>(
-    typeof profile.dailyKcalTarget === 'number' && profile.dailyKcalTarget > 0
-      ? profile.dailyKcalTarget
-      : DAILY_KCAL_TARGET_DEFAULT,
+  const [serving, setServing] = useState(profile.serving || 1);
+
+  const initialBreakdown = useMemo(
+    () =>
+      calculateBiometricsBreakdown(
+        {
+          age: profile.age ?? 28,
+          sex: profile.sex ?? 'male',
+          heightCm: profile.heightCm ?? 172,
+          weightKg: profile.weightKg ?? 70,
+          activityLevel: profile.activityLevel ?? 'moderate',
+          goal: profile.goal ?? 'maintain',
+          targetRateKgPerWeek: profile.targetRateKgPerWeek ?? 0.5,
+        },
+        language,
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
   );
+
+  const [manualKcalOverride, setManualKcalOverride] = useState<boolean>(() => {
+    if (typeof profile.dailyKcalTarget !== 'number' || profile.dailyKcalTarget <= 500) return false;
+    return Math.abs(profile.dailyKcalTarget - initialBreakdown.recommendedKcal) > 25;
+  });
+  const [dailyKcalTarget, setDailyKcalTarget] = useState<number>(
+    typeof profile.dailyKcalTarget === 'number' && profile.dailyKcalTarget > 500
+      ? profile.dailyKcalTarget
+      : initialBreakdown.recommendedKcal,
+  );
+
   const [toast, setToast] = useState<string | null>(null);
   const [editingName, setEditingName] = useState(false);
   const [name, setName] = useState(profile.name);
   const [stats, setStats] = useState<UserStats | null>(null);
   const [statsLoading, setStatsLoading] = useState(true);
 
-  // Track the last JSON-serialized profile state we committed/synced, so
-  // echoes coming back down from onProfileChange(saved) -> App.tsx -> profile
-  // are detected as identical and do not trigger duplicate state resets or flickers.
   const lastCommittedJsonRef = useRef<string>(JSON.stringify(profile));
 
-  const [manualKcalOverride, setManualKcalOverride] = useState(false);
-
-  // Dynamic BMR, TDEE, and safe recommendation breakdown
+  // Dynamic BMR, TDEE, BMI, hydration, and safe recommendation breakdown
   const breakdown = useMemo(() => {
     return calculateBiometricsBreakdown(
       {
@@ -232,12 +307,45 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
   }, [age, sex, heightCm, weightKg, activityLevel, goal, targetRate, language]);
 
   // Keep daily target strictly synchronized with Mifflin-St Jeor recommendation
-  // unless user manually overrides via stepper.
+  // unless user explicitly chooses Custom mode.
   useEffect(() => {
     if (!manualKcalOverride && breakdown.recommendedKcal > 500) {
       setDailyKcalTarget(breakdown.recommendedKcal);
     }
   }, [breakdown.recommendedKcal, manualKcalOverride]);
+
+  // Live dynamic nutrition targets preview constructed from the current profile form state
+  const liveProfileDraft: UserProfile = useMemo(
+    () => ({
+      name,
+      age,
+      sex,
+      heightCm,
+      weightKg,
+      heightUnit,
+      weightUnit,
+      activityLevel,
+      goal,
+      targetRateKgPerWeek: targetRate,
+      dietType,
+      medicalConditions,
+      mealsPerDay,
+      goals,
+      preferences: PREFS.map((p) => p.key).filter((p) => prefs[p]),
+      allergens: ALLERGENS.map((a) => a.key).filter((a) => allergens[a]),
+      budget,
+      serving,
+      dailyKcalTarget,
+    }),
+    [
+      name, age, sex, heightCm, weightKg, heightUnit, weightUnit,
+      activityLevel, goal, targetRate, dietType, medicalConditions,
+      mealsPerDay, goals, prefs, allergens, budget, serving, dailyKcalTarget,
+    ],
+  );
+
+  const liveDailyTargets = useMemo(() => getDynamicTargets(liveProfileDraft), [liveProfileDraft]);
+  const livePerMealTargets = useMemo(() => getPerMealTargets(liveProfileDraft), [liveProfileDraft]);
 
   // Synchronize local states ONLY when an actual external profile change arrives
   useEffect(() => {
@@ -248,7 +356,7 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
     lastCommittedJsonRef.current = incomingJson;
     setGoals(profile.goals);
     setBudget(profile.budget ?? null);
-    setServing(profile.serving);
+    setServing(profile.serving || 1);
     setName(profile.name);
     if (profile.sex) setSex(profile.sex);
     if (typeof profile.age === 'number') setAge(profile.age);
@@ -279,7 +387,7 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
         ),
       );
     }
-    if (typeof profile.dailyKcalTarget === 'number' && profile.dailyKcalTarget > 0) {
+    if (typeof profile.dailyKcalTarget === 'number' && profile.dailyKcalTarget > 500) {
       setDailyKcalTarget(profile.dailyKcalTarget);
     }
   }, [profile]);
@@ -317,28 +425,20 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
     setTimeout(() => setToast(null), 2000);
   };
 
-  const adjustBudget = (delta: number) => {
-    setBudget((b) => Math.min(2000, Math.max(100, (b ?? 500) + delta)));
-  };
-
-  const adjustServing = (delta: number) => {
-    setServing((s) => Math.min(8, Math.max(1, s + delta)));
-  };
-
-  const adjustDailyKcal = (delta: number) => {
-    setManualKcalOverride(true);
-    setDailyKcalTarget((v) => Math.min(4000, Math.max(1000, v + delta)));
-  };
-
   const resetAll = async () => {
     const fresh = structuredClone(DEFAULT_PROFILE);
+    const defaultBreakdown = calculateBiometricsBreakdown(
+      { age: 28, sex: 'male', heightCm: 172, weightKg: 70, activityLevel: 'moderate', goal: 'maintain', targetRateKgPerWeek: 0.5 },
+      language,
+    );
     setGoals(fresh.goals);
     setBudget(fresh.budget ?? null);
     setServing(fresh.serving);
     setName(fresh.name);
-    setDailyKcalTarget(DAILY_KCAL_TARGET_DEFAULT);
+    setManualKcalOverride(false);
+    setDailyKcalTarget(defaultBreakdown.recommendedKcal);
     setPrefs({});
-    setAllergens({ Peanuts: true });
+    setAllergens({});
     setSex(fresh.sex ?? 'male');
     setAge(fresh.age ?? 28);
     setHeightCm(fresh.heightCm ?? 172);
@@ -349,7 +449,7 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
     setGoal(fresh.goal ?? 'maintain');
     setTargetRate(fresh.targetRateKgPerWeek ?? 0.5);
     setDietType(fresh.dietType ?? null);
-    setMedicalConditions(fresh.medicalConditions ?? ['none']);
+    setMedicalConditions(fresh.medicalConditions?.length ? fresh.medicalConditions : ['none']);
     setMealsPerDay(fresh.mealsPerDay ?? 3);
     lastCommittedJsonRef.current = JSON.stringify(fresh);
     await updateProfile(fresh);
@@ -362,36 +462,12 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
   const isInitialMount = useRef(true);
 
   useEffect(() => {
-    // Avoid saving on initial component mount
     if (isInitialMount.current) {
       isInitialMount.current = false;
       return;
     }
 
-    const next: UserProfile = {
-      name,
-      age,
-      sex,
-      heightCm,
-      weightKg,
-      heightUnit,
-      weightUnit,
-      activityLevel,
-      goal,
-      targetRateKgPerWeek: targetRate,
-      dietType,
-      medicalConditions,
-      mealsPerDay,
-      goals,
-      preferences: PREFS.map((p) => p.key).filter((p) => prefs[p]),
-      allergens: ALLERGENS.map((a) => a.key).filter((a) => allergens[a]),
-      budget,
-      serving,
-      dailyKcalTarget,
-    };
-
-    const nextJson = JSON.stringify(next);
-    // If state hasn't changed compared to what was already committed, do nothing
+    const nextJson = JSON.stringify(liveProfileDraft);
     if (nextJson === lastCommittedJsonRef.current) {
       return;
     }
@@ -399,37 +475,17 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
     if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
     persistTimerRef.current = setTimeout(() => {
       lastCommittedJsonRef.current = nextJson;
-      updateProfile(next).then((saved) => {
+      updateProfile(liveProfileDraft).then((saved) => {
         lastCommittedJsonRef.current = JSON.stringify(saved);
         onProfileChange?.(saved);
       });
-    }, 200);
+    }, 250);
 
     return () => {
       if (persistTimerRef.current) clearTimeout(persistTimerRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    name,
-    age,
-    sex,
-    heightCm,
-    weightKg,
-    heightUnit,
-    weightUnit,
-    activityLevel,
-    goal,
-    targetRate,
-    dietType,
-    medicalConditions,
-    mealsPerDay,
-    goals,
-    prefs,
-    allergens,
-    budget,
-    serving,
-    dailyKcalTarget,
-  ]);
+  }, [liveProfileDraft]);
 
   const commitName = () => {
     setEditingName(false);
@@ -443,35 +499,9 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
     onSignOut?.();
   };
 
-  // Height display & step helpers
   const { feet: heightFeet, inches: heightInches } = cmToFtIn(heightCm);
-  const heightDisplay = heightUnit === 'cm'
-    ? `${isBn ? toBengaliDigits(heightCm) : heightCm} ${isBn ? 'সেমি' : 'cm'}`
-    : `${isBn ? toBengaliDigits(heightFeet) : heightFeet} ${isBn ? 'ফুট' : 'ft'} ${isBn ? toBengaliDigits(heightInches) : heightInches} ${isBn ? 'ইঞ্চি' : 'in'}`;
-
-  const adjustHeight = (delta: number) => {
-    if (heightUnit === 'cm') {
-      setHeightCm((h) => Math.min(250, Math.max(50, h + delta)));
-    } else {
-      const nextCm = ftInToCm(heightFeet, heightInches + delta);
-      setHeightCm(Math.min(250, Math.max(50, nextCm)));
-    }
-  };
-
-  // Weight display & step helpers
-  const weightDisplay = weightUnit === 'kg'
-    ? `${isBn ? toBengaliDigits(weightKg.toFixed(1)) : weightKg.toFixed(1)} ${isBn ? 'কেজি' : 'kg'}`
-    : `${isBn ? toBengaliDigits(kgToLb(weightKg).toFixed(1)) : kgToLb(weightKg).toFixed(1)} ${isBn ? 'পাউন্ড' : 'lb'}`;
-
-  const adjustWeight = (delta: number) => {
-    if (weightUnit === 'kg') {
-      setWeightKg((w) => Math.min(300, Math.max(15, Math.round((w + delta * 0.5) * 10) / 10)));
-    } else {
-      const curLb = kgToLb(weightKg);
-      const nextKg = lbToKg(curLb + delta);
-      setWeightKg(Math.min(300, Math.max(15, nextKg)));
-    }
-  };
+  const displayWeightVal = weightUnit === 'kg' ? Math.round(weightKg * 10) / 10 : Math.round(kgToLb(weightKg) * 10) / 10;
+  const bmiInfo = BMI_LABELS[breakdown.bmiCategory] ?? BMI_LABELS.normal;
 
   return (
     <LocalizedContent>
@@ -602,7 +632,9 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
             fontWeight: 500,
           }}
         >
-          {isBn ? `হ্যালো ${name} — এগুলো আপনার দেখা প্রতিটি সতর্কতা ও পরামর্শ নির্ধারণ করে।` : `Hi ${name} — these shape every flag and swap you see.`}
+          {isBn
+            ? `হ্যালো ${name || 'বন্ধু'} — প্রতিটি ক্যালরি, ম্যাক্রো, বাজার ও সতর্কতা সরাসরি আপনার এই তথ্য থেকে হিসাব হয়।`
+            : `Hi ${name || 'there'} — every calorie, macro, alert, and grocery plan is dynamically calculated from your profile.`}
         </p>
 
         {/* Profile Header Card */}
@@ -617,7 +649,9 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
             marginBottom: 22,
             background: isDark ? 'rgba(42, 32, 27, 0.92)' : 'rgba(255, 248, 240, 0.72)',
             border: isDark ? '1px solid rgba(255, 255, 255, 0.14)' : '1.5px solid rgba(255, 255, 255, 0.85)',
-            boxShadow: isDark ? '0 8px 32px rgba(0,0,0,0.4)' : 'inset 0 1.5px 2px rgba(255, 255, 255, 0.85), 0 16px 40px -10px rgba(61, 39, 29, 0.16)',
+            boxShadow: isDark
+              ? '0 8px 32px rgba(0,0,0,0.4)'
+              : 'inset 0 1.5px 2px rgba(255, 255, 255, 0.85), 0 16px 40px -10px rgba(61, 39, 29, 0.16)',
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
@@ -707,8 +741,10 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
                     }}
                   />
                 ) : (
-                  <motion.div
+                  <motion.button
                     key="text"
+                    type="button"
+                    onClick={() => setEditingName(true)}
                     initial={{ opacity: 0, y: 4 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -4 }}
@@ -721,16 +757,15 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
                       fontWeight: 600,
                       fontSize: 14,
                       color: T.ink,
+                      background: 'none',
+                      border: 'none',
+                      padding: 0,
+                      cursor: 'pointer',
                     }}
                   >
                     <span>{name || session?.name || 'User'}</span>
-                    <Edit3
-                      size={11}
-                      color={T.inkSoft}
-                      style={{ opacity: 0.6 }}
-                      aria-hidden="true"
-                    />
-                  </motion.div>
+                    <Edit3 size={11} color={T.inkSoft} style={{ opacity: 0.6 }} aria-hidden="true" />
+                  </motion.button>
                 )}
               </AnimatePresence>
               <div
@@ -764,11 +799,7 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
         {statsLoading ? (
           <div
             className="glass-card skeleton"
-            style={{
-              borderRadius: 18,
-              height: 72,
-              marginBottom: 22,
-            }}
+            style={{ borderRadius: 18, height: 72, marginBottom: 22 }}
           />
         ) : (
           <motion.div
@@ -786,7 +817,9 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
               backdropFilter: 'blur(20px)',
               WebkitBackdropFilter: 'blur(20px)',
               border: isDark ? '1px solid rgba(255, 255, 255, 0.14)' : '1.5px solid rgba(255, 255, 255, 0.85)',
-              boxShadow: isDark ? '0 8px 32px rgba(0,0,0,0.4)' : 'inset 0 1.5px 2px rgba(255, 255, 255, 0.85), 0 16px 40px -10px rgba(61, 39, 29, 0.16)',
+              boxShadow: isDark
+                ? '0 8px 32px rgba(0,0,0,0.4)'
+                : 'inset 0 1.5px 2px rgba(255, 255, 255, 0.85), 0 16px 40px -10px rgba(61, 39, 29, 0.16)',
             }}
           >
             <div style={{ flex: 1, textAlign: 'center' }}>
@@ -842,136 +875,97 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
           ))}
         </div>
 
-        {/* ── 2. Age ────────────────────────────────────────────── */}
+        {/* ── 2. Age (Direct User Choice Input) ─────────────────── */}
         <SectionLabel>{isBn ? 'বয়স' : 'Age'}</SectionLabel>
-        <StepperRow
-          valueLabel={`${isBn ? toBengaliDigits(age) : age} ${isBn ? 'বছর' : 'years'}`}
-          onDec={() => setAge((a) => Math.max(1, a - 1))}
-          onInc={() => setAge((a) => Math.min(100, a + 1))}
-          decLabel={isBn ? 'বয়স ১ বছর কমান' : 'Decrease age by 1 year'}
-          incLabel={isBn ? 'বয়স ১ বছর বাড়ান' : 'Increase age by 1 year'}
-          hint={isBn ? 'মিফলিন-সেন্ট জিওর বিএমআর গণনা ও শিশু পুষ্টি সুরক্ষায় ব্যবহৃত হয়' : 'Used for Mifflin-St Jeor BMR calculation and pediatric safety rules'}
+        <NumericInputCard
+          id="profile-age-input"
+          value={age}
+          min={1}
+          max={110}
+          integerOnly
+          unit={isBn ? 'বছর' : 'years'}
+          placeholder="28"
+          ariaLabel={isBn ? 'বয়স (বছর)' : 'Age in years'}
+          onCommit={(val) => setAge(Math.round(val))}
+          hint={
+            isBn
+              ? 'সরাসরি আপনার বয়স লিখুন — বিএমআর এবং শিশু পুষ্টি সুরক্ষায় ব্যবহৃত হয়'
+              : 'Type your exact age — drives Mifflin-St Jeor BMR and age-specific clinical rules'
+          }
         />
 
-        {/* ── 3. Height (with cm / ft-in toggle) ─────────────────── */}
+        {/* ── 3. Height (cm or ft/in Direct User Choice Input) ──── */}
         <div style={{ marginTop: 16 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
             <SectionLabel>{isBn ? 'উচ্চতা' : 'Height'}</SectionLabel>
             <div style={{ display: 'inline-flex', gap: 4 }}>
-              <button
-                type="button"
-                onClick={() => setHeightUnit('cm')}
-                style={{
-                  fontSize: 11,
-                  fontFamily: 'Inter',
-                  fontWeight: 700,
-                  padding: '4px 10px',
-                  borderRadius: 8,
-                  border: isDark ? '1px solid rgba(255, 255, 255, 0.12)' : '1px solid rgba(255, 255, 255, 0.45)',
-                  cursor: 'pointer',
-                  background: heightUnit === 'cm'
-                    ? (isDark ? '#FAF4EC' : '#24130A')
-                    : (isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 245, 235, 0.22)'),
-                  color: heightUnit === 'cm'
-                    ? (isDark ? '#1F1008' : '#FFFFFF')
-                    : (isDark ? '#D8C4B6' : '#FFF0E2'),
-                  boxShadow: heightUnit === 'cm' ? '0 2px 8px rgba(0, 0, 0, 0.3)' : 'none',
-                }}
-              >
+              <UnitToggleButton active={heightUnit === 'cm'} isDark={isDark} onClick={() => setHeightUnit('cm')}>
                 {isBn ? 'সেমি' : 'cm'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setHeightUnit('ft_in')}
-                style={{
-                  fontSize: 11,
-                  fontFamily: 'Inter',
-                  fontWeight: 700,
-                  padding: '4px 10px',
-                  borderRadius: 8,
-                  border: isDark ? '1px solid rgba(255, 255, 255, 0.12)' : '1px solid rgba(255, 255, 255, 0.45)',
-                  cursor: 'pointer',
-                  background: heightUnit === 'ft_in'
-                    ? (isDark ? '#FAF4EC' : '#24130A')
-                    : (isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 245, 235, 0.22)'),
-                  color: heightUnit === 'ft_in'
-                    ? (isDark ? '#1F1008' : '#FFFFFF')
-                    : (isDark ? '#D8C4B6' : '#FFF0E2'),
-                  boxShadow: heightUnit === 'ft_in' ? '0 2px 8px rgba(0, 0, 0, 0.3)' : 'none',
-                }}
-              >
+              </UnitToggleButton>
+              <UnitToggleButton active={heightUnit === 'ft_in'} isDark={isDark} onClick={() => setHeightUnit('ft_in')}>
                 {isBn ? 'ফুট · ইঞ্চি' : 'ft · in'}
-              </button>
+              </UnitToggleButton>
             </div>
           </div>
-          <StepperRow
-            valueLabel={heightDisplay}
-            onDec={() => adjustHeight(-1)}
-            onInc={() => adjustHeight(1)}
-            decLabel={isBn ? 'উচ্চতা কমান' : 'Decrease height'}
-            incLabel={isBn ? 'উচ্চতা বাড়ান' : 'Increase height'}
-            hint={isBn ? `স্বাভাবিক উচ্চতা: ${toBengaliDigits(heightCm)} সেমি — বিএমআর গণনায় ব্যবহৃত হয়` : `Normalized: ${heightCm} cm — used to calculate BMR`}
-          />
+
+          {heightUnit === 'cm' ? (
+            <NumericInputCard
+              id="profile-height-cm-input"
+              value={Math.round(heightCm * 10) / 10}
+              min={50}
+              max={250}
+              unit={isBn ? 'সেমি' : 'cm'}
+              placeholder="172"
+              ariaLabel={isBn ? 'উচ্চতা (সেমি)' : 'Height in centimeters'}
+              onCommit={(val) => setHeightCm(Math.round(val * 10) / 10)}
+              hint={
+                isBn
+                  ? `সমান্তরাল মান: ${toBengaliDigits(heightFeet)} ফুট ${toBengaliDigits(heightInches)} ইঞ্চি`
+                  : `Equivalent: ${heightFeet} ft ${heightInches} in — used for BMR & BMI`
+              }
+            />
+          ) : (
+            <DualHeightInputCard
+              feet={heightFeet}
+              inches={heightInches}
+              heightCm={heightCm}
+              isBn={isBn}
+              isDark={isDark}
+              onChangeCm={(cm) => setHeightCm(Math.min(250, Math.max(50, cm)))}
+            />
+          )}
         </div>
 
-        {/* ── 4. Weight (with kg / lb toggle) ───────────────────── */}
+        {/* ── 4. Weight (kg or lb Direct User Choice Input) ─────── */}
         <div style={{ marginTop: 16 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
             <SectionLabel>{isBn ? 'ওজন' : 'Weight'}</SectionLabel>
             <div style={{ display: 'inline-flex', gap: 4 }}>
-              <button
-                type="button"
-                onClick={() => setWeightUnit('kg')}
-                style={{
-                  fontSize: 11,
-                  fontFamily: 'Inter',
-                  fontWeight: 700,
-                  padding: '4px 10px',
-                  borderRadius: 8,
-                  border: isDark ? '1px solid rgba(255, 255, 255, 0.12)' : '1px solid rgba(255, 255, 255, 0.45)',
-                  cursor: 'pointer',
-                  background: weightUnit === 'kg'
-                    ? (isDark ? '#FAF4EC' : '#24130A')
-                    : (isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 245, 235, 0.22)'),
-                  color: weightUnit === 'kg'
-                    ? (isDark ? '#1F1008' : '#FFFFFF')
-                    : (isDark ? '#D8C4B6' : '#FFF0E2'),
-                  boxShadow: weightUnit === 'kg' ? '0 2px 8px rgba(0, 0, 0, 0.3)' : 'none',
-                }}
-              >
+              <UnitToggleButton active={weightUnit === 'kg'} isDark={isDark} onClick={() => setWeightUnit('kg')}>
                 {isBn ? 'কেজি' : 'kg'}
-              </button>
-              <button
-                type="button"
-                onClick={() => setWeightUnit('lb')}
-                style={{
-                  fontSize: 11,
-                  fontFamily: 'Inter',
-                  fontWeight: 700,
-                  padding: '4px 10px',
-                  borderRadius: 8,
-                  border: isDark ? '1px solid rgba(255, 255, 255, 0.12)' : '1px solid rgba(255, 255, 255, 0.45)',
-                  cursor: 'pointer',
-                  background: weightUnit === 'lb'
-                    ? (isDark ? '#FAF4EC' : '#24130A')
-                    : (isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 245, 235, 0.22)'),
-                  color: weightUnit === 'lb'
-                    ? (isDark ? '#1F1008' : '#FFFFFF')
-                    : (isDark ? '#D8C4B6' : '#FFF0E2'),
-                  boxShadow: weightUnit === 'lb' ? '0 2px 8px rgba(0, 0, 0, 0.3)' : 'none',
-                }}
-              >
+              </UnitToggleButton>
+              <UnitToggleButton active={weightUnit === 'lb'} isDark={isDark} onClick={() => setWeightUnit('lb')}>
                 {isBn ? 'পাউন্ড' : 'lb'}
-              </button>
+              </UnitToggleButton>
             </div>
           </div>
-          <StepperRow
-            valueLabel={weightDisplay}
-            onDec={() => adjustWeight(-1)}
-            onInc={() => adjustWeight(1)}
-            decLabel={isBn ? 'ওজন কমান' : 'Decrease weight'}
-            incLabel={isBn ? 'ওজন বাড়ান' : 'Increase weight'}
-            hint={isBn ? `স্বাভাবিক ওজন: ${toBengaliDigits(weightKg.toFixed(1))} কেজি — দৈনিক ক্যালরি ব্যয়ের হিসাবে ব্যবহৃত হয়` : `Normalized: ${weightKg.toFixed(1)} kg — used for daily caloric expenditure`}
+          <NumericInputCard
+            id="profile-weight-input"
+            value={displayWeightVal}
+            min={weightUnit === 'kg' ? 10 : 22}
+            max={weightUnit === 'kg' ? 300 : 660}
+            unit={weightUnit === 'kg' ? (isBn ? 'কেজি' : 'kg') : (isBn ? 'পাউন্ড' : 'lb')}
+            placeholder={weightUnit === 'kg' ? '70' : '154'}
+            ariaLabel={isBn ? 'ওজন' : 'Weight'}
+            onCommit={(val) => {
+              const nextKg = weightUnit === 'kg' ? val : lbToKg(val);
+              setWeightKg(Math.round(Math.min(300, Math.max(10, nextKg)) * 10) / 10);
+            }}
+            hint={
+              isBn
+                ? `স্বাভাবিক ওজন: ${toBengaliDigits(weightKg.toFixed(1))} কেজি — ক্যালরি, প্রোটিন ও পানির লক্ষ্য নির্ধারণ করে`
+                : `Normalized: ${weightKg.toFixed(1)} kg — powers calorie burn, renal limits & hydration`
+            }
           />
         </div>
 
@@ -986,7 +980,7 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
                 onClick={() => setActivityLevel(act.key)}
                 ariaLabel={`Select ${act.label} activity level`}
               >
-                {isBn ? act.labelBn : act.label}
+                {isBn ? act.labelBn : `${act.label} (${act.desc})`}
               </Pill>
             ))}
           </div>
@@ -1011,7 +1005,7 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
           {goal !== 'maintain' && (
             <div style={{ marginBottom: 16 }}>
               <div style={{ fontFamily: 'Inter', fontSize: 11, fontWeight: 600, color: isDark ? '#D8C4B6' : '#FFF0E2', marginBottom: 6 }}>
-                {isBn ? 'সাপ্তাহিক পরিবর্তনের হার (কেজি/সপ্তাহ)' : 'Target rate (kg/wk)'}
+                {isBn ? 'সাপ্তাহিক পরিবর্তনের হার (কেজি/সপ্তাহ)' : 'Target pace (kg/week)'}
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                 {TARGET_RATES.map((rate) => (
@@ -1045,11 +1039,11 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
           )}
         </div>
 
-        {/* ── 7. Dynamic Metabolic Estimate Card ────────────────── */}
+        {/* ── 7. Live Metabolic & Nutrition Targets Dashboard Card ── */}
         <motion.div
           initial={{ opacity: 0, y: 8 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.4, delay: 0.16 }}
+          transition={{ duration: 0.4, delay: 0.14 }}
           className="champagne-panel"
           style={{
             borderRadius: 20,
@@ -1057,85 +1051,111 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
             marginTop: 18,
             marginBottom: 24,
             background: isDark
-              ? 'linear-gradient(145deg, rgba(46, 26, 17, 0.85) 0%, rgba(28, 15, 9, 0.92) 100%)'
-              : 'linear-gradient(145deg, rgba(255, 250, 244, 0.95) 0%, rgba(246, 235, 222, 0.92) 100%)',
+              ? 'linear-gradient(145deg, rgba(46, 26, 17, 0.88) 0%, rgba(28, 15, 9, 0.94) 100%)'
+              : 'linear-gradient(145deg, rgba(255, 250, 244, 0.96) 0%, rgba(246, 235, 222, 0.94) 100%)',
             border: isDark ? '1px solid rgba(255, 255, 255, 0.12)' : '1.5px solid rgba(255, 255, 255, 0.85)',
             boxShadow: isDark
               ? '0 6px 20px rgba(0, 0, 0, 0.4)'
               : 'inset 0 1.5px 2px rgba(255, 255, 255, 0.85), 0 8px 24px -8px rgba(61, 39, 29, 0.15)',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-            <span style={{ fontFamily: 'var(--font-serif)', fontSize: 14, fontWeight: 700, color: isDark ? '#FAF4EC' : '#24130A' }}>
-              {isBn ? 'বিপাকীয় হিসাব (মিফলিন-সেন্ট জিওর)' : 'Metabolic Estimate (Mifflin-St Jeor)'}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, gap: 8 }}>
+            <span style={{ fontFamily: 'var(--font-serif)', fontSize: 14, fontWeight: 700, color: isDark ? '#FAF4EC' : '#24130A', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <Sparkles size={13} color="#C87428" />
+              {isBn ? 'লাইভ পুষ্টি ও বিপাকীয় হিসাব' : 'Live Profile-Computed Targets'}
             </span>
-            <span style={{ fontFamily: 'Inter', fontSize: 11, fontWeight: 600, color: isDark ? 'rgba(250, 244, 236, 0.75)' : '#6E4A35' }}>
-              {isBn ? 'টিডিইই = বিএমআর × সক্রিয়তা' : 'TDEE = BMR × Activity'}
+            <span
+              style={{
+                fontFamily: 'Inter',
+                fontSize: 10.5,
+                fontWeight: 700,
+                padding: '3px 8px',
+                borderRadius: 999,
+                background: `${bmiInfo.color}1F`,
+                color: bmiInfo.color,
+                border: `1px solid ${bmiInfo.color}44`,
+              }}
+            >
+              BMI {isBn ? toBengaliDigits(breakdown.bmi) : breakdown.bmi} · {isBn ? bmiInfo.bn : bmiInfo.en}
             </span>
           </div>
 
-          <div style={{ display: 'flex', gap: 10, marginBottom: 12 }}>
-            <div style={{ flex: 1, textAlign: 'center', padding: '10px 6px', borderRadius: 12, background: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.75)', border: isDark ? '1px solid rgba(255, 255, 255, 0.1)' : '1px solid rgba(210, 185, 160, 0.35)' }}>
-              <div className="tnum" style={{ fontFamily: 'var(--font-serif)', fontSize: 18, fontWeight: 700, color: isDark ? '#FAF4EC' : '#24130A' }}>
-                {isBn ? toBengaliDigits(breakdown.bmr) : breakdown.bmr}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8, marginBottom: 12 }}>
+            {[
+              { label: isBn ? 'বিএমআর' : 'BMR', val: `${isBn ? toBengaliDigits(breakdown.bmr) : breakdown.bmr}`, sub: 'kcal', color: isDark ? '#FAF4EC' : '#24130A' },
+              { label: isBn ? 'টিডিইই' : 'TDEE', val: `${isBn ? toBengaliDigits(breakdown.tdee) : breakdown.tdee}`, sub: 'kcal', color: '#C87428' },
+              { label: isBn ? 'দৈনিক লক্ষ্য' : 'Target', val: `${isBn ? toBengaliDigits(liveDailyTargets.kcal) : liveDailyTargets.kcal}`, sub: 'kcal', color: isDark ? '#4ADE80' : '#1C6635' },
+              { label: isBn ? 'পানি' : 'Water', val: `${isBn ? toBengaliDigits((breakdown.hydrationMl / 1000).toFixed(1)) : (breakdown.hydrationMl / 1000).toFixed(1)}L`, sub: `${breakdown.hydrationMl}mL`, color: isDark ? '#60A5FA' : '#1D4ED8' },
+            ].map((tile) => (
+              <div
+                key={tile.label}
+                style={{
+                  textAlign: 'center',
+                  padding: '9px 4px',
+                  borderRadius: 12,
+                  background: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.78)',
+                  border: isDark ? '1px solid rgba(255, 255, 255, 0.1)' : '1px solid rgba(210, 185, 160, 0.35)',
+                }}
+              >
+                <div className="tnum" style={{ fontFamily: 'var(--font-serif)', fontSize: 16, fontWeight: 700, color: tile.color }}>
+                  {tile.val}
+                </div>
+                <div style={{ fontFamily: 'Inter', fontSize: 9.5, fontWeight: 700, color: isDark ? '#D8C4B6' : '#5C3A27', marginTop: 1 }}>
+                  {tile.label}
+                </div>
               </div>
-              <div style={{ fontFamily: 'Inter', fontSize: 10, fontWeight: 600, color: isDark ? '#D8C4B6' : '#5C3A27', marginTop: 2 }}>
-                {isBn ? 'বিশ্রামরত ব্যয় (বিএমআর)' : 'Resting burn (BMR)'}
-              </div>
-            </div>
-            <div style={{ flex: 1, textAlign: 'center', padding: '10px 6px', borderRadius: 12, background: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.75)', border: isDark ? '1px solid rgba(255, 255, 255, 0.1)' : '1px solid rgba(210, 185, 160, 0.35)' }}>
-              <div className="tnum" style={{ fontFamily: 'var(--font-serif)', fontSize: 18, fontWeight: 700, color: '#C87428' }}>
-                {isBn ? toBengaliDigits(breakdown.tdee) : breakdown.tdee}
-              </div>
-              <div style={{ fontFamily: 'Inter', fontSize: 10, fontWeight: 600, color: isDark ? '#D8C4B6' : '#5C3A27', marginTop: 2 }}>
-                {isBn ? 'দৈনিক মোট ব্যয় (টিডিইই)' : 'Daily burn (TDEE)'}
-              </div>
-            </div>
-            <div style={{ flex: 1, textAlign: 'center', padding: '10px 6px', borderRadius: 12, background: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 255, 255, 0.75)', border: isDark ? '1px solid rgba(255, 255, 255, 0.1)' : '1px solid rgba(210, 185, 160, 0.35)' }}>
-              <div className="tnum" style={{ fontFamily: 'var(--font-serif)', fontSize: 18, fontWeight: 700, color: isDark ? '#4ADE80' : '#1C6635' }}>
-                {isBn ? toBengaliDigits(breakdown.recommendedKcal) : breakdown.recommendedKcal}
-              </div>
-              <div style={{ fontFamily: 'Inter', fontSize: 10, fontWeight: 600, color: isDark ? '#D8C4B6' : '#5C3A27', marginTop: 2 }}>
-                {isBn ? 'নিরাপদ দৈনিক লক্ষ্য' : 'Safe Target'}
-              </div>
-            </div>
+            ))}
           </div>
 
-          <div style={{ fontFamily: 'Inter', fontSize: 11, color: isDark ? 'rgba(250, 244, 236, 0.85)' : '#42281A', marginBottom: 12, lineHeight: 1.45 }}>
-            {breakdown.explanation}
-          </div>
-
-          <motion.button
-            type="button"
-            onClick={() => {
-              setDailyKcalTarget(breakdown.recommendedKcal);
-              triggerToast(isBn ? `দৈনিক লক্ষ্য ${toBengaliDigits(breakdown.recommendedKcal)} কিলোক্যালরি নির্ধারণ করা হয়েছে` : `Daily target updated to ${breakdown.recommendedKcal} kcal`);
-            }}
-            whileHover={{ scale: 1.02 }}
-            whileTap={{ scale: 0.98 }}
+          {/* Live Daily & Per-Meal Macro Breakdown */}
+          <div
             style={{
-              width: '100%',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
+              display: 'grid',
+              gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
               gap: 6,
-              padding: '10px 14px',
+              padding: '10px',
               borderRadius: 12,
-              background: 'linear-gradient(135deg, #8E431B 0%, #5C270C 100%)',
-              color: '#FAF4EC',
+              background: isDark ? 'rgba(255, 255, 255, 0.04)' : 'rgba(61, 39, 29, 0.04)',
+              marginBottom: 10,
               fontFamily: 'Inter',
-              fontSize: 12,
-              fontWeight: 700,
-              border: '1px solid rgba(255, 255, 255, 0.25)',
-              cursor: 'pointer',
-              boxShadow: '0 4px 14px rgba(92, 39, 12, 0.35)',
+              fontSize: 11,
             }}
           >
-            <Zap size={13} fill="#FAF4EC" />
-            {isBn
-              ? `⚡ হিসাবকৃত লক্ষ্য প্রয়োগ করুন (${toBengaliDigits(breakdown.recommendedKcal)} কিলোক্যালরি)`
-              : `⚡ Apply calculated target (${breakdown.recommendedKcal} kcal)`}
-          </motion.button>
+            <div style={{ color: isDark ? '#FAF4EC' : '#24130A' }}>
+              <span style={{ color: isDark ? '#D8C4B6' : '#6E4A35', fontWeight: 600 }}>{isBn ? 'প্রোটিন: ' : 'Protein: '}</span>
+              <strong className="tnum">{isBn ? toBengaliDigits(liveDailyTargets.protein) : liveDailyTargets.protein}g</strong>
+            </div>
+            <div style={{ color: isDark ? '#FAF4EC' : '#24130A' }}>
+              <span style={{ color: isDark ? '#D8C4B6' : '#6E4A35', fontWeight: 600 }}>{isBn ? 'কার্বস: ' : 'Carbs: '}</span>
+              <strong className="tnum">{isBn ? toBengaliDigits(liveDailyTargets.carbs) : liveDailyTargets.carbs}g</strong>
+            </div>
+            <div style={{ color: isDark ? '#FAF4EC' : '#24130A' }}>
+              <span style={{ color: isDark ? '#D8C4B6' : '#6E4A35', fontWeight: 600 }}>{isBn ? 'ফ্যাট: ' : 'Fat: '}</span>
+              <strong className="tnum">{isBn ? toBengaliDigits(liveDailyTargets.fat) : liveDailyTargets.fat}g</strong>
+            </div>
+            <div style={{ color: isDark ? '#FAF4EC' : '#24130A' }}>
+              <span style={{ color: isDark ? '#D8C4B6' : '#6E4A35', fontWeight: 600 }}>{isBn ? 'আঁশ: ' : 'Fiber: '}</span>
+              <strong className="tnum">{isBn ? toBengaliDigits(liveDailyTargets.fiber) : liveDailyTargets.fiber}g</strong>
+            </div>
+            <div style={{ color: isDark ? '#FAF4EC' : '#24130A' }}>
+              <span style={{ color: isDark ? '#D8C4B6' : '#6E4A35', fontWeight: 600 }}>{isBn ? 'সোডিয়াম: ' : 'Sodium: '}</span>
+              <strong className="tnum">≤{isBn ? toBengaliDigits(liveDailyTargets.sodium) : liveDailyTargets.sodium}mg</strong>
+            </div>
+            <div style={{ color: isDark ? '#FAF4EC' : '#24130A' }}>
+              <span style={{ color: isDark ? '#D8C4B6' : '#6E4A35', fontWeight: 600 }}>{isBn ? 'চিনি: ' : 'Sugar: '}</span>
+              <strong className="tnum">≤{isBn ? toBengaliDigits(liveDailyTargets.sugar) : liveDailyTargets.sugar}g</strong>
+            </div>
+          </div>
+
+          <div style={{ fontFamily: 'Inter', fontSize: 11, color: isDark ? 'rgba(250, 244, 236, 0.85)' : '#42281A', lineHeight: 1.45, display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Droplets size={12} color={isDark ? '#60A5FA' : '#2563EB'} style={{ flexShrink: 0 }} />
+            <span>
+              {breakdown.explanation}{' '}
+              {isBn
+                ? `প্রতি বেলা (${toBengaliDigits(mealsPerDay)} বেলা): ~${toBengaliDigits(livePerMealTargets.kcal)} কিলোক্যালরি।`
+                : `Per meal (${mealsPerDay}/day): ~${livePerMealTargets.kcal} kcal.`}
+            </span>
+          </div>
         </motion.div>
 
         {/* ── 8. Consolidated Dietary Rules, Clinical Goals & Allergens ── */}
@@ -1206,63 +1226,129 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
           </div>
         </div>
 
-        {/* ── 9. Meals per day ──────────────────────────────────── */}
+        {/* ── 9. Meals per day (Direct Input + Quick Choices) ───── */}
         <SectionLabel>{isBn ? 'দৈনিক খাবারের সংখ্যা' : 'Meals per day'}</SectionLabel>
-        <StepperRow
-          valueLabel={`${isBn ? toBengaliDigits(mealsPerDay) : mealsPerDay} ${isBn ? 'বেলা' : 'meals'}`}
-          onDec={() => setMealsPerDay((m) => Math.max(1, m - 1))}
-          onInc={() => setMealsPerDay((m) => Math.min(6, m + 1))}
-          decLabel={isBn ? 'দৈনিক খাবারের সংখ্যা কমান' : 'Decrease meals per day'}
-          incLabel={isBn ? 'দৈনিক খাবারের সংখ্যা বাড়ান' : 'Increase meals per day'}
-          hint={isBn ? 'প্রতি বেলার খাবারে দৈনিক ক্যালরি ও গ্লাইসেমিক বাজেট বণ্টন করে' : 'Divides daily calorie and glycemic budget across your meals'}
-        />
-
-        {/* ── 14. Daily kcal target ─────────────────────────────── */}
-        <SectionLabel>{isBn ? 'দৈনিক ক্যালরি লক্ষ্য' : 'Daily kcal target'}</SectionLabel>
-        <StepperRow
-          valueLabel={`${isBn ? toBengaliDigits(dailyKcalTarget) : dailyKcalTarget} ${isBn ? 'কিলোক্যালরি' : 'kcal'}${!profile.age || !profile.weightKg ? (isBn ? ' (ডিফল্ট)' : ' (Default)') : ''}`}
-          onDec={() => adjustDailyKcal(-50)}
-          onInc={() => adjustDailyKcal(50)}
-          decLabel={isBn ? 'দৈনিক ক্যালরির লক্ষ্য ৫০ কমান' : 'Decrease daily kcal target by 50'}
-          incLabel={isBn ? 'দৈনিক ক্যালরির লক্ষ্য ৫০ বাড়ান' : 'Increase daily kcal target by 50'}
+        <NumericInputCard
+          id="profile-meals-input"
+          value={mealsPerDay}
+          min={1}
+          max={8}
+          integerOnly
+          unit={isBn ? 'বেলা/দিন' : 'meals/day'}
+          placeholder="3"
+          ariaLabel={isBn ? 'দৈনিক খাবারের সংখ্যা' : 'Meals per day'}
+          presets={[2, 3, 4, 5]}
+          onCommit={(val) => setMealsPerDay(Math.round(val))}
           hint={
-            !profile.age || !profile.weightKg
-              ? (isBn ? 'ডিফল্ট মান—উপরে আপনার বয়স ও ওজন পূরণ করে সুনির্দিষ্ট লক্ষ্য হিসাব করুন' : 'Default estimate — fill in age & weight above to calculate a personalized target')
-              : (isBn ? 'হোমের অগ্রগতি বার চালায়—নিজে অথবা উপরের ক্যালকুলেটর দিয়ে নির্ধারণ করুন' : 'Powers the Home progress bar — can be set manually or via the calculator above')
+            isBn
+              ? `দৈনিক ক্যালরি ও সোডিয়াম সীমা প্রতি বেলার (~${toBengaliDigits(livePerMealTargets.kcal)} কিলোক্যালরি) হিসেবে ভাগ করে`
+              : `Divides daily calories & sodium into per-meal guardrails (~${livePerMealTargets.kcal} kcal/meal)`
           }
         />
 
-        {/* ── 15. Daily grocery budget ──────────────────────────── */}
+        {/* ── 10. Daily kcal target (Auto vs Custom Choice) ─────── */}
         <div style={{ marginTop: 16 }}>
-          <SectionLabel>{isBn ? 'দৈনিক বাজারের বাজেট' : 'Daily grocery budget'}</SectionLabel>
-          <StepperRow
-            valueLabel={
-              budget != null && budget > 0
-                ? `৳${isBn ? toBengaliDigits(budget) : budget}`
-                : (isBn ? 'নির্ধারিত নয়' : 'Not set')
-            }
-            onDec={() => adjustBudget(-50)}
-            onInc={() => adjustBudget(50)}
-            decLabel={isBn ? 'বাজেট ৫০ টাকা কমান' : 'Decrease budget by 50 taka'}
-            incLabel={isBn ? 'বাজেট ৫০ টাকা বাড়ান' : 'Increase budget by 50 taka'}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+            <SectionLabel>{isBn ? 'দৈনিক ক্যালরি লক্ষ্য' : 'Daily kcal target'}</SectionLabel>
+            <div style={{ display: 'inline-flex', gap: 4 }}>
+              <UnitToggleButton
+                active={!manualKcalOverride}
+                isDark={isDark}
+                onClick={() => {
+                  setManualKcalOverride(false);
+                  setDailyKcalTarget(breakdown.recommendedKcal);
+                  triggerToast(
+                    isBn
+                      ? `স্বয়ংক্রিয় লক্ষ্য সক্রিয়: ${toBengaliDigits(breakdown.recommendedKcal)} কিলোক্যালরি`
+                      : `Auto target synced: ${breakdown.recommendedKcal} kcal`,
+                  );
+                }}
+              >
+                <Zap size={10} style={{ display: 'inline', marginRight: 3 }} />
+                {isBn ? 'স্বয়ংক্রিয়' : 'Auto'}
+              </UnitToggleButton>
+              <UnitToggleButton
+                active={manualKcalOverride}
+                isDark={isDark}
+                onClick={() => setManualKcalOverride(true)}
+              >
+                {isBn ? 'নিজের পছন্দ' : 'Custom'}
+              </UnitToggleButton>
+            </div>
+          </div>
+
+          <NumericInputCard
+            id="profile-kcal-input"
+            value={Math.round(dailyKcalTarget)}
+            min={800}
+            max={6000}
+            integerOnly
+            unit={isBn ? 'কিলোক্যালরি' : 'kcal/day'}
+            placeholder={String(breakdown.recommendedKcal)}
+            ariaLabel={isBn ? 'দৈনিক ক্যালরি লক্ষ্য' : 'Daily calorie target'}
+            onCommit={(val) => {
+              const rounded = Math.round(val);
+              setManualKcalOverride(Math.abs(rounded - breakdown.recommendedKcal) > 5);
+              setDailyKcalTarget(rounded);
+            }}
             hint={
-              budget != null && budget > 0
-                ? (isBn ? `প্রতিদিন—বাজারের পর্দায় এটি সাপ্তাহিক সীমা হিসেবে প্রয়োগ হয়: ৳${toBengaliDigits(budget * 7)} (×৭ দিন)` : `per day — the Grocery screen applies this as a weekly cap of ৳${budget * 7} (×7 days)`)
-                : (isBn ? 'দৈনিক বাজারের বাজেট এখনো নির্ধারিত হয়নি' : 'Daily grocery budget not set yet')
+              manualKcalOverride
+                ? (isBn
+                    ? `কাস্টম লক্ষ্য সক্রিয় (প্রস্তাবিত: ${toBengaliDigits(breakdown.recommendedKcal)} কিলোক্যালরি)`
+                    : `Custom override active (profile-calculated recommendation: ${breakdown.recommendedKcal} kcal)`)
+                : (isBn
+                    ? 'আপনার বয়স, উচ্চতা, ওজন ও সক্রিয়তা থেকে স্বয়ংক্রিয়ভাবে আপডেট হয়'
+                    : 'Auto-synced with your biometrics — type any number to set a custom target')
             }
           />
         </div>
 
-        {/* ── 16. Servings on this plate ────────────────────────── */}
+        {/* ── 11. Daily grocery budget (Direct Input + Presets) ─── */}
         <div style={{ marginTop: 16 }}>
-          <SectionLabel>{isBn ? 'এই প্লেটের পরিবেশনের সংখ্যা' : 'Servings on this plate'}</SectionLabel>
-          <StepperRow
-            valueLabel={`${isBn ? toBengaliDigits(serving) : serving}×`}
-            onDec={() => adjustServing(-1)}
-            onInc={() => adjustServing(1)}
-            decLabel={isBn ? 'পরিবেশন সংখ্যা কমান' : 'Decrease servings'}
-            incLabel={isBn ? 'পরিবেশন সংখ্যা বাড়ান' : 'Increase servings'}
-            hint={isBn ? 'পুষ্টি বিভাগে ম্যাক্রোর মান সমন্বয়ে ব্যবহৃত হয়' : 'used to scale macro values across Nutrients'}
+          <SectionLabel>{isBn ? 'দৈনিক বাজারের বাজেট' : 'Daily grocery budget'}</SectionLabel>
+          <NumericInputCard
+            id="profile-budget-input"
+            value={budget ?? ''}
+            min={50}
+            max={20000}
+            integerOnly
+            prefix="৳"
+            unit={isBn ? 'টাকা/দিন' : 'BDT/day'}
+            placeholder="500"
+            ariaLabel={isBn ? 'দৈনিক বাজারের বাজেট (টাকা)' : 'Daily grocery budget in BDT'}
+            presets={[300, 500, 800, 1200]}
+            onCommit={(val) => setBudget(Math.round(val))}
+            hint={
+              budget != null && budget > 0
+                ? (isBn
+                    ? `সাপ্তাহিক বাজারের বাজেট সীমা: ৳${toBengaliDigits(budget * 7)} (৳${toBengaliDigits(budget)} × ৭ দিন)`
+                    : `Weekly grocery budget cap: ৳${budget * 7} (৳${budget}/day × 7 days)`)
+                : (isBn
+                    ? 'আপনার দৈনিক খাদ্য বাজেট লিখুন — স্মার্ট বাজার পরিকল্পনা এতে সমন্বয় হবে'
+                    : 'Enter your daily food budget — Smart Grocery Planning automatically optimizes within this cap')
+            }
+          />
+        </div>
+
+        {/* ── 12. Household / Plate Servings (Direct Input + Presets) ── */}
+        <div style={{ marginTop: 16 }}>
+          <SectionLabel>{isBn ? 'পরিবারের সদস্য / পরিবেশন সংখ্যা' : 'Household / plate servings'}</SectionLabel>
+          <NumericInputCard
+            id="profile-serving-input"
+            value={serving}
+            min={1}
+            max={15}
+            integerOnly
+            unit={isBn ? 'জন' : 'people'}
+            placeholder="1"
+            ariaLabel={isBn ? 'পরিবেশন সংখ্যা' : 'Number of servings or household members'}
+            presets={[1, 2, 3, 4, 6]}
+            onCommit={(val) => setServing(Math.round(val))}
+            hint={
+              isBn
+                ? 'স্মার্ট বাজার তালিকা ও খাবারের পরিমাণ পরিবারের সদস্য অনুযায়ী স্কেল করে'
+                : 'Scales your Smart Grocery quantities and per-person budget across the app'
+            }
           />
         </div>
 
@@ -1297,126 +1383,238 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
           )}
         </AnimatePresence>
       </div>
-
     </LocalizedContent>
   );
 }
 
-interface StepperRowProps {
-  valueLabel: string;
-  onDec: () => void;
-  onInc: () => void;
-  decLabel: string;
-  incLabel: string;
-  hint: string;
+// ── Reusable User-Choice Input Components ────────────────────────────────
+
+function UnitToggleButton({
+  active,
+  isDark,
+  onClick,
+  children,
+}: {
+  active: boolean;
+  isDark: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      style={{
+        fontSize: 11,
+        fontFamily: 'Inter',
+        fontWeight: 700,
+        padding: '4px 10px',
+        borderRadius: 8,
+        border: isDark ? '1px solid rgba(255, 255, 255, 0.12)' : '1px solid rgba(255, 255, 255, 0.45)',
+        cursor: 'pointer',
+        background: active
+          ? (isDark ? '#FAF4EC' : '#24130A')
+          : (isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 245, 235, 0.22)'),
+        color: active
+          ? (isDark ? '#1F1008' : '#FFFFFF')
+          : (isDark ? '#D8C4B6' : '#FFF0E2'),
+        boxShadow: active ? '0 2px 8px rgba(0, 0, 0, 0.3)' : 'none',
+      }}
+    >
+      {children}
+    </button>
+  );
 }
 
-function StepperRow({ valueLabel, onDec, onInc, decLabel, incLabel, hint }: StepperRowProps) {
-  const reduceMotion = useReducedMotion();
+interface NumericInputCardProps {
+  id: string;
+  value: number | '';
+  min: number;
+  max: number;
+  integerOnly?: boolean;
+  prefix?: string;
+  unit: string;
+  placeholder?: string;
+  ariaLabel: string;
+  presets?: number[];
+  hint: string;
+  onCommit: (val: number) => void;
+}
+
+function NumericInputCard({
+  id,
+  value,
+  min,
+  max,
+  integerOnly = false,
+  prefix,
+  unit,
+  placeholder,
+  ariaLabel,
+  presets,
+  hint,
+  onCommit,
+}: NumericInputCardProps) {
   const { theme } = useTokens();
   const isDark = theme === 'dark';
+  const { language } = useLanguage();
+  const isBn = language === 'bn';
+
+  const [draft, setDraft] = useState<string>(value === '' ? '' : String(value));
+  const [focused, setFocused] = useState(false);
+
+  // Sync external updates (e.g., unit switch, reset, auto target) when not actively typing
+  useEffect(() => {
+    if (!focused) {
+      setDraft(value === '' ? '' : String(value));
+    }
+  }, [value, focused]);
+
+  const commitDraft = () => {
+    const parsed = parseLocalizedNumber(draft);
+    if (parsed === null) {
+      setDraft(value === '' ? '' : String(value));
+      return;
+    }
+    const clamped = Math.min(max, Math.max(min, integerOnly ? Math.round(parsed) : parsed));
+    setDraft(String(clamped));
+    onCommit(clamped);
+  };
+
   return (
     <LocalizedContent>
       <>
-        <motion.div
-          initial={{ opacity: 0, y: 6 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.4, delay: 0.1 }}
+        <div
           className="champagne-panel"
           style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 14,
-            borderRadius: 20,
-            padding: '12px 18px',
-            background: isDark ? 'rgba(42, 32, 27, 0.92)' : 'rgba(255, 248, 240, 0.72)',
+            borderRadius: 18,
+            padding: '10px 14px',
+            background: isDark ? 'rgba(42, 32, 27, 0.92)' : 'rgba(255, 248, 240, 0.78)',
             backdropFilter: 'blur(20px)',
             WebkitBackdropFilter: 'blur(20px)',
-            border: isDark ? '1px solid rgba(255, 255, 255, 0.12)' : '1.5px solid rgba(255, 255, 255, 0.85)',
-            boxShadow: isDark ? '0 4px 16px rgba(0,0,0,0.3)' : 'inset 0 1.5px 2px rgba(255, 255, 255, 0.85), 0 8px 24px -8px rgba(61, 39, 29, 0.12)',
+            border: focused
+              ? '1.5px solid #C87428'
+              : isDark
+              ? '1px solid rgba(255, 255, 255, 0.14)'
+              : '1.5px solid rgba(255, 255, 255, 0.85)',
+            boxShadow: focused
+              ? '0 0 0 3px rgba(200, 116, 40, 0.18)'
+              : isDark
+              ? '0 4px 16px rgba(0,0,0,0.3)'
+              : 'inset 0 1.5px 2px rgba(255, 255, 255, 0.85), 0 8px 24px -8px rgba(61, 39, 29, 0.12)',
+            transition: 'border-color 160ms ease, box-shadow 160ms ease',
           }}
         >
-          <motion.button
-            type="button"
-            className="profile-stepper-button champagne-pill"
-            onClick={onDec}
-            aria-label={decLabel}
-            whileHover={!reduceMotion ? { scale: 1.08 } : {}}
-            whileTap={!reduceMotion ? { scale: 0.88 } : {}}
-            transition={{ type: 'spring', stiffness: 380, damping: 18 }}
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: '50%',
-              border: isDark ? '1px solid rgba(255, 255, 255, 0.16)' : '1px solid rgba(255, 255, 255, 0.85)',
-              background: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 250, 244, 0.85)',
-              boxShadow: 'inset 0 1px 1.5px rgba(255, 255, 255, 0.85)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-              padding: 0,
-            }}
-          >
-            <Minus size={14} color={isDark ? '#F9F2E4' : '#3D271D'} strokeWidth={2.4} />
-          </motion.button>
-
-          <div
-            style={{
-              flex: 1,
-              textAlign: 'center',
-              fontFamily: 'var(--font-serif)',
-              fontSize: 20,
-              fontWeight: 700,
-              color: isDark ? '#FAF4EC' : '#24130A',
-              letterSpacing: '-0.01em',
-              overflow: 'hidden',
-              minHeight: 28,
-              position: 'relative',
-            }}
-            aria-live="polite"
-            aria-atomic="true"
-          >
-            <AnimatePresence mode="wait" initial={false}>
-              <motion.span
-                key={valueLabel}
-                initial={reduceMotion ? { opacity: 0 } : { y: 8, opacity: 0 }}
-                animate={{ y: 0, opacity: 1 }}
-                exit={reduceMotion ? { opacity: 0 } : { y: -8, opacity: 0 }}
-                transition={{ duration: 0.2, ease: [0.4, 0, 0.2, 1] }}
-                style={{ display: 'inline-block' }}
-                className="tnum"
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            {prefix && (
+              <span
+                style={{
+                  fontFamily: 'var(--font-serif)',
+                  fontSize: 18,
+                  fontWeight: 700,
+                  color: '#C87428',
+                }}
               >
-                {valueLabel}
-              </motion.span>
-            </AnimatePresence>
+                {prefix}
+              </span>
+            )}
+            <input
+              id={id}
+              type="text"
+              inputMode={integerOnly ? 'numeric' : 'decimal'}
+              value={draft}
+              placeholder={placeholder}
+              aria-label={ariaLabel}
+              onFocus={() => setFocused(true)}
+              onChange={(e) => {
+                const raw = e.target.value;
+                setDraft(raw);
+                const parsed = parseLocalizedNumber(raw);
+                if (parsed !== null && parsed >= min && parsed <= max) {
+                  onCommit(integerOnly ? Math.round(parsed) : parsed);
+                }
+              }}
+              onBlur={() => {
+                setFocused(false);
+                commitDraft();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.currentTarget.blur();
+                } else if (e.key === 'Escape') {
+                  setDraft(value === '' ? '' : String(value));
+                  e.currentTarget.blur();
+                }
+              }}
+              className="tnum"
+              style={{
+                flex: 1,
+                minWidth: 0,
+                background: 'transparent',
+                border: 'none',
+                outline: 'none',
+                fontFamily: 'var(--font-serif)',
+                fontSize: 20,
+                fontWeight: 700,
+                color: isDark ? '#FAF4EC' : '#24130A',
+                padding: '4px 2px',
+              }}
+            />
+            <span
+              style={{
+                fontFamily: 'Inter',
+                fontSize: 12,
+                fontWeight: 700,
+                color: isDark ? '#D8C4B6' : '#6E4A35',
+                background: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(61, 39, 29, 0.08)',
+                padding: '4px 10px',
+                borderRadius: 999,
+                flexShrink: 0,
+              }}
+            >
+              {unit}
+            </span>
           </div>
 
-          <motion.button
-            type="button"
-            className="profile-stepper-button champagne-pill"
-            onClick={onInc}
-            aria-label={incLabel}
-            whileHover={!reduceMotion ? { scale: 1.08 } : {}}
-            whileTap={!reduceMotion ? { scale: 0.88 } : {}}
-            transition={{ type: 'spring', stiffness: 380, damping: 18 }}
-            style={{
-              width: 36,
-              height: 36,
-              borderRadius: '50%',
-              border: isDark ? '1px solid rgba(255, 255, 255, 0.16)' : '1px solid rgba(255, 255, 255, 0.85)',
-              background: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 250, 244, 0.85)',
-              boxShadow: 'inset 0 1px 1.5px rgba(255, 255, 255, 0.85)',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-              padding: 0,
-            }}
-          >
-            <Plus size={14} color={isDark ? '#F9F2E4' : '#3D271D'} strokeWidth={2.4} />
-          </motion.button>
-        </motion.div>
+          {presets && presets.length > 0 && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8, paddingTop: 8, borderTop: isDark ? '1px solid rgba(255,255,255,0.08)' : '1px solid rgba(61,39,29,0.08)' }}>
+              {presets.map((p) => {
+                const isSelected = value === p;
+                return (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => {
+                      setDraft(String(p));
+                      onCommit(p);
+                    }}
+                    style={{
+                      fontFamily: 'Inter',
+                      fontSize: 11,
+                      fontWeight: 700,
+                      padding: '4px 10px',
+                      borderRadius: 999,
+                      cursor: 'pointer',
+                      border: isSelected
+                        ? '1px solid #C87428'
+                        : isDark
+                        ? '1px solid rgba(255,255,255,0.12)'
+                        : '1px solid rgba(92,60,46,0.2)',
+                      background: isSelected
+                        ? '#C87428'
+                        : isDark
+                        ? 'rgba(255,255,255,0.06)'
+                        : 'rgba(255,255,255,0.75)',
+                      color: isSelected ? '#FFFFFF' : (isDark ? '#FAF4EC' : '#3D271D'),
+                    }}
+                  >
+                    {prefix || ''}{isBn ? toBengaliDigits(p) : p}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
         <div
           style={{
             fontFamily: 'Inter',
@@ -1430,5 +1628,139 @@ function StepperRow({ valueLabel, onDec, onInc, decLabel, incLabel, hint }: Step
         </div>
       </>
     </LocalizedContent>
+  );
+}
+
+function DualHeightInputCard({
+  feet,
+  inches,
+  heightCm,
+  isBn,
+  isDark,
+  onChangeCm,
+}: {
+  feet: number;
+  inches: number;
+  heightCm: number;
+  isBn: boolean;
+  isDark: boolean;
+  onChangeCm: (cm: number) => void;
+}) {
+  const [ftDraft, setFtDraft] = useState(String(feet));
+  const [inDraft, setInDraft] = useState(String(inches));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setFtDraft(String(feet));
+      setInDraft(String(inches));
+    }
+  }, [feet, inches, focused]);
+
+  const apply = (nextFtRaw: string, nextInRaw: string) => {
+    const f = parseLocalizedNumber(nextFtRaw);
+    const i = parseLocalizedNumber(nextInRaw);
+    if (f !== null && f >= 1 && f <= 8) {
+      const clampedIn = i !== null ? Math.min(11, Math.max(0, Math.round(i))) : 0;
+      onChangeCm(ftInToCm(Math.round(f), clampedIn));
+    }
+  };
+
+  return (
+    <>
+      <div
+        className="champagne-panel"
+        style={{
+          display: 'grid',
+          gridTemplateColumns: '1fr 1fr',
+          gap: 10,
+          borderRadius: 18,
+          padding: '10px 14px',
+          background: isDark ? 'rgba(42, 32, 27, 0.92)' : 'rgba(255, 248, 240, 0.78)',
+          border: focused
+            ? '1.5px solid #C87428'
+            : isDark
+            ? '1px solid rgba(255, 255, 255, 0.14)'
+            : '1.5px solid rgba(255, 255, 255, 0.85)',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <input
+            type="text"
+            inputMode="numeric"
+            value={ftDraft}
+            aria-label={isBn ? 'উচ্চতা (ফুট)' : 'Height feet'}
+            onFocus={() => setFocused(true)}
+            onChange={(e) => {
+              setFtDraft(e.target.value);
+              apply(e.target.value, inDraft);
+            }}
+            onBlur={() => {
+              setFocused(false);
+              apply(ftDraft, inDraft);
+            }}
+            className="tnum"
+            style={{
+              width: '100%',
+              background: 'transparent',
+              border: 'none',
+              outline: 'none',
+              fontFamily: 'var(--font-serif)',
+              fontSize: 20,
+              fontWeight: 700,
+              color: isDark ? '#FAF4EC' : '#24130A',
+            }}
+          />
+          <span style={{ fontFamily: 'Inter', fontSize: 12, fontWeight: 700, color: isDark ? '#D8C4B6' : '#6E4A35' }}>
+            {isBn ? 'ফুট' : 'ft'}
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, borderLeft: isDark ? '1px solid rgba(255,255,255,0.12)' : '1px solid rgba(61,39,29,0.12)', paddingLeft: 10 }}>
+          <input
+            type="text"
+            inputMode="numeric"
+            value={inDraft}
+            aria-label={isBn ? 'উচ্চতা (ইঞ্চি)' : 'Height inches'}
+            onFocus={() => setFocused(true)}
+            onChange={(e) => {
+              setInDraft(e.target.value);
+              apply(ftDraft, e.target.value);
+            }}
+            onBlur={() => {
+              setFocused(false);
+              apply(ftDraft, inDraft);
+            }}
+            className="tnum"
+            style={{
+              width: '100%',
+              background: 'transparent',
+              border: 'none',
+              outline: 'none',
+              fontFamily: 'var(--font-serif)',
+              fontSize: 20,
+              fontWeight: 700,
+              color: isDark ? '#FAF4EC' : '#24130A',
+            }}
+          />
+          <span style={{ fontFamily: 'Inter', fontSize: 12, fontWeight: 700, color: isDark ? '#D8C4B6' : '#6E4A35' }}>
+            {isBn ? 'ইঞ্চি' : 'in'}
+          </span>
+        </div>
+      </div>
+      <div
+        style={{
+          fontFamily: 'Inter',
+          fontSize: 11,
+          color: isDark ? 'rgba(249, 242, 228, 0.78)' : '#E8D4C1',
+          marginTop: 6,
+          textAlign: 'center',
+        }}
+      >
+        {isBn
+          ? `স্বাভাবিক উচ্চতা: ${toBengaliDigits(heightCm)} সেমি — বিএমআর ও বিএমআই গণনায় ব্যবহৃত হয়`
+          : `Normalized: ${heightCm} cm — used for BMR & BMI calculations`}
+      </div>
+    </>
   );
 }

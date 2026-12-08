@@ -185,11 +185,13 @@ def create_app() -> FastAPI:
 
     @app.get("/api/health", tags=["meta"])
     def api_health():
-        """Public health endpoint reporting storage backend and DB connection health."""
+        """Public health endpoint reporting storage backend, DB connection, and cache health."""
         from fastapi.responses import JSONResponse
+        from app.cache.redis_cache import get_redis_cache
 
         state = get_state()
-        info = state.get_health_status()
+        info = dict(state.get_health_status())
+        info["cache"] = get_redis_cache().stats()
         if info.get("status") != "ok":
             return JSONResponse(status_code=503, content=info)
         return info

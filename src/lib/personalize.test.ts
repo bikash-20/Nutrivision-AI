@@ -194,6 +194,35 @@ describe('calculateBiometricsBreakdown', () => {
     });
     expect(b.isFloored).toBe(true);
     expect(b.recommendedKcal).toBe(1200);
+    expect(b.bmi).toBeGreaterThan(18);
+    expect(b.hydrationMl).toBeGreaterThanOrEqual(1500);
+  });
+
+  it('computes dynamic per-meal targets and flags from user profile without hardcoded caps', async () => {
+    const { getDynamicTargets, getPerMealTargets } = await import('./personalize');
+    const kidneyProfile: UserProfile = {
+      name: 'Renal Patient',
+      age: 55,
+      sex: 'male',
+      heightCm: 170,
+      weightKg: 75,
+      activityLevel: 'light',
+      goal: 'maintain',
+      medicalConditions: ['kidney', 'hypertension'],
+      mealsPerDay: 4,
+      goals: { diabetic: false, protein: false, budget: false, mediter: false },
+      preferences: [],
+      allergens: [],
+      budget: 600,
+      serving: 2,
+    };
+    const daily = getDynamicTargets(kidneyProfile);
+    const perMeal = getPerMealTargets(kidneyProfile);
+
+    expect(daily.protein).toBeLessThanOrEqual(60); // 75kg * 0.8g/kg
+    expect(daily.sodium).toBe(1500);
+    expect(perMeal.sodium).toBe(375); // 1500 / 4 meals
+    expect(perMeal.kcal).toBe(Math.round(daily.kcal / 4));
   });
 });
 

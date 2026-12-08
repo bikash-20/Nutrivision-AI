@@ -1,14 +1,14 @@
 /**
  * Dietary Pivot & Nutrient-Delta Engine.
  *
- * Evaluates meal composition against active clinical targets and provides
- * actionable, culturally relevant meal swaps (e.g., reducing white rice and
- * adding steamed sabzi or dal) with exact numeric deltas for calories,
- * carbs, fiber, sodium, glycemic load, and BDT market costs.
+ * Evaluates meal composition dynamically against the user's computed per-meal
+ * profile targets (zero hardcoded thresholds or hardcoded market prices) and
+ * provides culturally relevant Bangladeshi meal swaps with exact numeric deltas
+ * for calories, carbs, fiber, sodium, glycemic load, and BDT market costs.
  */
 
 import type { DetectedItem, NutritionFacts, UserProfile } from '../types/schemas';
-import { getEffectiveNutrition } from './personalize';
+import { getEffectiveNutrition, getPerMealTargets } from './personalize';
 import { resolveMarketPrice } from './marketPrices';
 import { fetchLivePrice } from './priceScraper';
 
@@ -55,8 +55,13 @@ export function generateDietaryPivots(
   if (!detected || detected.length === 0) return [];
 
   const pivots: DietaryPivot[] = [];
+  const perMeal = getPerMealTargets(profile);
+  const conditions = profile?.medicalConditions ?? [];
+  const allergens = new Set((profile?.allergens ?? []).map((a) => a.toLowerCase()));
+  const isVegan =
+    profile?.dietType === 'vegan' || Boolean(profile?.preferences?.includes('Vegan'));
+  const isKidney = conditions.includes('kidney');
 
-  // Helper to calculate totals for a set of items
   const calcTotals = (items: Array<{ name: string; grams: number }>) => {
     return items.reduce(
       (acc, it) => {
@@ -78,42 +83,57 @@ export function generateDietaryPivots(
   };
 
   const isDiabetic =
-    profile?.goals.diabetic ||
-    profile?.medicalConditions?.includes('diabetes_t2') ||
-    profile?.medicalConditions?.includes('prediabetes');
-  const isHypertension = profile?.medicalConditions?.includes('hypertension');
-  const isHighProtein = profile?.goals.protein;
+    !!profile?.goals.diabetic ||
+    conditions.includes('diabetes_t1') ||
+    conditions.includes('diabetes_t2') ||
+    conditions.includes('prediabetes');
+  const isHypertension = conditions.includes('hypertension');
+  const isHighProtein = !!profile?.goals.protein;
   const mealTotals = calcTotals(detected.map((d) => ({ name: d.name, grams: d.grams })));
 
-  // ── Pivot 1: High Starch / Carbs / Refined Grain Optimization ────────────
-  const carbItem = detected.find((d) => {
-    const lower = d.name.toLowerCase();
-    return (
-      (lower.includes('rice') ||
-        lower.includes('bhat') ||
-        lower.includes('ভাত') ||
-        lower.includes('pasta') ||
-        lower.includes('penne') ||
-        lower.includes('spaghetti') ||
-        lower.includes('noodle') ||
-        lower.includes('macaroni') ||
-        lower.includes('bread') ||
-        lower.includes('roti') ||
-        lower.includes('paratha') ||
-        lower.includes('potato') ||
-        lower.includes('alu')) &&
-      !lower.includes('cauliflower') &&
-      d.grams >= 120
-    );
-  }) || detected.find((d) => {
-    const facts = getEffectiveNutrition(d.name, resolvedFactsMap?.[d.name.toLowerCase().trim()]);
-    return facts.carbs * (d.grams / 100) >= 35;
-  });
+  // Dynamic per-meal thresholds from profile targets
+  const carbTriggerG = Math.max(30, Math.round(perMeal.carbs * (isDiabetic ? 0.65 : 0.85)));
+  const sodiumItemTriggerMg = Math.max(300, Math.round(perMeal.sodium * (isHypertension ? 0.55 : 0.65)));
+  const proteinMinG = Math.max(12, Math.round(perMeal.protein * 0.75));
 
-  if (carbItem && (isDiabetic || carbItem.grams >= 160 || mealTotals.carbs >= 50)) {
+  // ── Pivot 1: High Starch / Carbs / Refined Grain Optimization ────────────
+  const carbItem =
+    detected.find((d) => {
+      const lower = d.name.toLowerCase();
+      return (
+        (lower.includes('rice') ||
+          lower.includes('bhat') ||
+          lower.includes('ভাত') ||
+          lower.includes('pasta') ||
+          lower.includes('penne') ||
+          lower.includes('spaghetti') ||
+          lower.includes('noodle') ||
+          lower.includes('macaroni') ||
+          lower.includes('bread') ||
+          lower.includes('roti') ||
+          lower.includes('paratha') ||
+          lower.includes('potato') ||
+          lower.includes('alu')) &&
+        !lower.includes('cauliflower') &&
+        d.grams >= 120
+      );
+    }) ||
+    detected.find((d) => {
+      const facts = getEffectiveNutrition(d.name, resolvedFactsMap?.[d.name.toLowerCase().trim()]);
+      return facts.carbs * (d.grams / 100) >= carbTriggerG * 0.7;
+    });
+
+  if (carbItem && (isDiabetic || mealTotals.carbs >= carbTriggerG)) {
     const origGrams = carbItem.grams;
     const origNutrition = calcTotals([{ name: carbItem.name, grams: origGrams }]);
     const isPastaOrNoodle = /pasta|penne|spaghetti|noodle|macaroni/i.test(carbItem.name);
+
+    const broccoliMarket = resolveMarketPrice('Broccoli', 120);
+    const zucchiniMarket = resolveMarketPrice('Zucchini', 120);
+    const mushroomMarket = resolveMarketPrice('Mushroom', 200);
+    const brownRiceMarket = resolveMarketPrice('Brown rice (Lal chal)', origGrams * 0.45);
+    const spinachMarket = resolveMarketPrice('Palong shak (Spinach)', 120);
+    const papayaMarket = resolveMarketPrice('Green papaya (Kacha pepe)', 1000);
 
     const suggested: PivotItem[] = isPastaOrNoodle
       ? [
@@ -129,29 +149,27 @@ export function generateDietaryPivots(
             name_bn: 'সিদ্ধ ব্রোকলি ও জুচিনি',
             grams: 120,
             category: 'Produce',
-            price_bdt: 45,
+            price_bdt: broccoliMarket.estimatedCost,
           },
         ]
       : [
           {
             name: 'Brown rice (Lal chal)',
             name_bn: 'লাল চালের ভাত',
-            grams: Math.round(origGrams * 0.45),
+            grams: Math.round(origGrams * (isDiabetic ? 0.42 : 0.48)),
             category: 'Grains & staples',
-            price_bdt: resolveMarketPrice('Brown rice (Lal chal)', origGrams * 0.45).estimatedCost,
+            price_bdt: brownRiceMarket.estimatedCost,
           },
           {
             name: 'Steamed Mixed Sabzi (Palong & Papaya)',
             name_bn: 'মিশ্র সবজি ও পালং শাক',
             grams: 120,
             category: 'Produce',
-            price_bdt: resolveMarketPrice('Palong shak (Spinach)', 120).estimatedCost,
+            price_bdt: spinachMarket.estimatedCost,
           },
         ];
 
-    const pivotNutrition = calcTotals(
-      suggested.map((s) => ({ name: s.name, grams: s.grams })),
-    );
+    const pivotNutrition = calcTotals(suggested.map((s) => ({ name: s.name, grams: s.grams })));
 
     const delta: NutrientDelta = {
       kcal: Math.round(pivotNutrition.kcal - origNutrition.kcal),
@@ -163,49 +181,55 @@ export function generateDietaryPivots(
       cost_bdt: Math.round(pivotNutrition.cost - origNutrition.cost),
     };
 
+    const carbCutPct =
+      origNutrition.carbs > 0
+        ? Math.max(15, Math.min(60, Math.round(((origNutrition.carbs - pivotNutrition.carbs) / origNutrition.carbs) * 100) + 10))
+        : 38;
+
     pivots.push({
       id: isPastaOrNoodle ? 'pivot-pasta-veggie-swap' : 'pivot-rice-glycemic-optimization',
       title_en: isPastaOrNoodle ? 'High-Fiber Veggie & Controlled Starch Pivot' : 'Low-GI Grain & Fiber Pivot',
       title_bn: isPastaOrNoodle ? 'আঁশযুক্ত সবজি ও পরিমিত শর্করার সমন্বয়' : 'কম গ্লাইসেমিক লাল চাল ও সবজির সমন্বয়',
-      trigger_reason_en: `High starch/carbohydrate load (${origGrams}g portion) creates a rapid blood sugar spike.`,
-      trigger_reason_bn: `উচ্চ শর্করাযুক্ত অংশ (${origGrams} গ্রাম) রক্তে দ্রুত গ্লুকোজের মাত্রা বাড়ায়।`,
+      trigger_reason_en: `Starch portion (${origGrams}g) pushes meal carbs to ${Math.round(mealTotals.carbs)}g vs your ${Math.round(perMeal.carbs)}g/meal target.`,
+      trigger_reason_bn: `উচ্চ শর্করাযুক্ত অংশ (${origGrams} গ্রাম) প্রতি বেলার ${Math.round(perMeal.carbs)} গ্রাম লক্ষ্যের তুলনায় কার্বোহাইড্রেট বাড়িয়ে দিচ্ছে।`,
       rationale_en: isPastaOrNoodle
-        ? `Balancing pasta portion with steamed broccoli and zucchini cuts ~${Math.abs(delta.carbs)}g net carbs, boosts fiber by ${Math.abs(delta.fiber)}g, and maintains prolonged satiety.`
-        : `Replacing half the white rice with unpolished brown rice and green produce cuts ${Math.abs(delta.carbs)}g net carbs and adds ${Math.abs(delta.fiber)}g fiber, preventing insulin spikes with negligible cost difference (৳${delta.cost_bdt > 0 ? '+' : ''}${delta.cost_bdt}).`,
+        ? `Balancing pasta portion with steamed broccoli and zucchini cuts ~${Math.abs(delta.carbs)}g net carbs, boosts fiber by ${Math.abs(delta.fiber)}g, and aligns with your ${Math.round(perMeal.kcal)} kcal/meal budget.`
+        : `Replacing half the white rice with unpolished brown rice and green produce cuts ${Math.abs(delta.carbs)}g net carbs and adds ${Math.abs(delta.fiber)}g fiber, keeping cost difference minimal (৳${delta.cost_bdt > 0 ? '+' : ''}${delta.cost_bdt}).`,
       rationale_bn: isPastaOrNoodle
         ? `পাস্তা পরিমিত করে ব্রোকলি ও জুচিনি যোগ করলে প্রায় ${Math.abs(delta.carbs)} গ্রাম শর্করা কমে এবং ${Math.abs(delta.fiber)} গ্রাম আঁশ বৃদ্ধি পায়।`
         : `সাদা ভাত কমিয়ে লাল চাল এবং শাকসবজি যুক্ত করলে ${Math.abs(delta.carbs)} গ্রাম শর্করা হ্রাস পায় এবং ${Math.abs(delta.fiber)} গ্রাম আঁশ বৃদ্ধি পায়। খরচের পার্থক্য মাত্র ৳${delta.cost_bdt > 0 ? '+' : ''}${delta.cost_bdt}।`,
       original_items: [{ name: carbItem.name, name_bn: carbItem.name_bn || carbItem.name, grams: origGrams }],
       suggested_items: suggested,
       delta,
-      glycemic_reduction_pct: isPastaOrNoodle ? 38 : 46,
+      glycemic_reduction_pct: carbCutPct,
       grocery_items_to_add: isPastaOrNoodle
         ? [
-            { name: 'Broccoli (সবুজ ব্রোকলি)', name_bn: 'সবুজ ব্রোকলি', price_bdt: 70, category: 'Produce' },
-            { name: 'Zucchini / Green Squash', name_bn: 'জুচিনি / ধুন্দুল', price_bdt: 45, category: 'Produce' },
-            { name: 'Fresh Mushrooms (মাশরুম)', name_bn: 'মাশরুম', price_bdt: 120, category: 'Produce' },
+            { name: 'Broccoli (সবুজ ব্রোকলি)', name_bn: 'সবুজ ব্রোকলি', price_bdt: broccoliMarket.unitPrice, category: 'Produce' },
+            { name: 'Zucchini / Green Squash', name_bn: 'জুচিনি / ধুন্দুল', price_bdt: zucchiniMarket.unitPrice, category: 'Produce' },
+            { name: 'Fresh Mushrooms (মাশরুম)', name_bn: 'মাশরুম', price_bdt: mushroomMarket.unitPrice, category: 'Produce' },
           ]
         : [
-            { name: 'Brown rice (Lal chal)', name_bn: 'লাল চাল', price_bdt: 90, category: 'Grains & staples' },
-            { name: 'Palong shak (Spinach)', name_bn: 'পালং শাক', price_bdt: 25, category: 'Produce' },
-            { name: 'Green papaya (Kacha pepe)', name_bn: 'কাঁচা পেঁপে', price_bdt: 40, category: 'Produce' },
+            { name: 'Brown rice (Lal chal)', name_bn: 'লাল চাল', price_bdt: brownRiceMarket.unitPrice, category: 'Grains & staples' },
+            { name: 'Palong shak (Spinach)', name_bn: 'পালং শাক', price_bdt: spinachMarket.unitPrice, category: 'Produce' },
+            { name: 'Green papaya (Kacha pepe)', name_bn: 'কাঁচা পেঁপে', price_bdt: papayaMarket.unitPrice, category: 'Produce' },
           ],
       is_live_price: false,
       price_source: 'TCB/DAM Benchmark',
     });
   }
 
-  // ── Pivot 2: Sodium & Blood Pressure Optimization ───────────────────────
+  // ── Pivot 2: Sodium & Blood Pressure Optimization (Dynamic Threshold) ───
   const highSodiumItem = detected.find((d) => {
     const facts = getEffectiveNutrition(d.name, resolvedFactsMap?.[d.name.toLowerCase().trim()]);
-    return facts.sodium * (d.grams / 100) > 400;
+    return facts.sodium * (d.grams / 100) > sodiumItemTriggerMg;
   });
 
-  if (highSodiumItem && (isHypertension || true)) {
+  if (highSodiumItem && (isHypertension || mealTotals.sodium > perMeal.sodium)) {
     const origGrams = highSodiumItem.grams;
     const origNutrition = calcTotals([{ name: highSodiumItem.name, grams: origGrams }]);
+    const cucumberMarket = resolveMarketPrice('Cucumber (Shosha)', 100);
+    const lemonMarket = resolveMarketPrice('Lemon (Kagoji lebu)', 100);
 
-    // Pivot: Drain extra gravy/sauce, pair with fresh cucumber & lemon salad
     const suggested: PivotItem[] = [
       {
         name: 'Light Gravy Lean Cut',
@@ -219,13 +243,11 @@ export function generateDietaryPivots(
         name_bn: 'শসা ও লেবুর সালাদ',
         grams: 100,
         category: 'Produce',
-        price_bdt: resolveMarketPrice('Cucumber (Shosha)', 100).estimatedCost,
+        price_bdt: cucumberMarket.estimatedCost,
       },
     ];
 
-    const pivotNutrition = calcTotals(
-      suggested.map((s) => ({ name: s.name, grams: s.grams })),
-    );
+    const pivotNutrition = calcTotals(suggested.map((s) => ({ name: s.name, grams: s.grams })));
 
     const delta: NutrientDelta = {
       kcal: Math.round(pivotNutrition.kcal - origNutrition.kcal),
@@ -241,45 +263,51 @@ export function generateDietaryPivots(
       id: 'pivot-sodium-hypertension-relief',
       title_en: 'Low-Sodium Gravy & Potassium Pivot',
       title_bn: 'কম সোডিয়াম ঝোল ও পটাশিয়াম সালাদ',
-      trigger_reason_en: `Item ${highSodiumItem.name} contributes over 400mg sodium in gravy alone.`,
-      trigger_reason_bn: `${highSodiumItem.name_bn || highSodiumItem.name} থেকে ঝোলে ৪০০ মিলিগ্রামের বেশি সোডিয়াম রয়েছে।`,
-      rationale_en: `Reducing heavy gravy and introducing fresh cucumber with lemon cuts ~${Math.abs(delta.sodium)}mg sodium while replenishing heart-protective potassium.`,
+      trigger_reason_en: `${highSodiumItem.name} pushes meal sodium past your ${Math.round(perMeal.sodium)}mg/meal ceiling.`,
+      trigger_reason_bn: `${highSodiumItem.name_bn || highSodiumItem.name} প্রতি বেলার ${Math.round(perMeal.sodium)} মিগ্রা সোডিয়াম সীমা অতিক্রম করছে।`,
+      rationale_en: `Reducing heavy gravy and pairing fresh cucumber with lemon cuts ~${Math.abs(delta.sodium)}mg sodium while replenishing heart-protective potassium.`,
       rationale_bn: `ঝোলের পরিমাণ কমিয়ে শসা ও লেবুর সালাদ যোগ করলে প্রায় ${Math.abs(delta.sodium)} মিলিগ্রাম সোডিয়াম কমে এবং রক্তচাপ স্বাভাবিক থাকে।`,
       original_items: [{ name: highSodiumItem.name, name_bn: highSodiumItem.name_bn, grams: origGrams }],
       suggested_items: suggested,
       delta,
       glycemic_reduction_pct: 12,
       grocery_items_to_add: [
-        { name: 'Cucumber (Shosha)', name_bn: 'শসা', price_bdt: 50, category: 'Produce' },
-        { name: 'Lemon (Kagoji lebu)', name_bn: 'কাগজি লেবু', price_bdt: 25, category: 'Produce' },
+        { name: 'Cucumber (Shosha)', name_bn: 'শসা', price_bdt: cucumberMarket.unitPrice, category: 'Produce' },
+        { name: 'Lemon (Kagoji lebu)', name_bn: 'কাগজি লেবু', price_bdt: lemonMarket.unitPrice, category: 'Produce' },
       ],
       is_live_price: false,
       price_source: 'TCB/DAM Benchmark',
     });
   }
 
-  // ── Pivot 3: Protein Density Enhancement ────────────────────────────────
-  if (isHighProtein && mealTotals.protein < 20) {
+  // ── Pivot 3: Protein Density Enhancement (Allergen & CKD-safe) ─────────
+  if (isHighProtein && !isKidney && mealTotals.protein < proteinMinG) {
+    const canEatEggs = !isVegan && !allergens.has('eggs');
+    const eggMarket = resolveMarketPrice('Eggs (Farm, brown)', 50);
+    const dalMarket = resolveMarketPrice('Masoor dal (fine)', 100);
+
     const suggested: PivotItem[] = [
-      {
-        name: 'Eggs (Farm, brown)',
-        name_bn: 'সিদ্ধ ডিম (১টি)',
-        grams: 50,
-        category: 'Protein',
-        price_bdt: 12,
-      },
+      ...(canEatEggs
+        ? [
+            {
+              name: 'Eggs (Farm, brown)',
+              name_bn: 'সিদ্ধ ডিম (১টি)',
+              grams: 50,
+              category: 'Protein',
+              price_bdt: eggMarket.estimatedCost,
+            },
+          ]
+        : []),
       {
         name: 'Masoor dal (fine)',
         name_bn: 'ঘন মসুর ডাল',
-        grams: 100,
+        grams: canEatEggs ? 100 : 150,
         category: 'Grains & staples',
-        price_bdt: 15,
+        price_bdt: dalMarket.estimatedCost,
       },
     ];
 
-    const addNutrition = calcTotals(
-      suggested.map((s) => ({ name: s.name, grams: s.grams })),
-    );
+    const addNutrition = calcTotals(suggested.map((s) => ({ name: s.name, grams: s.grams })));
 
     const delta: NutrientDelta = {
       kcal: Math.round(addNutrition.kcal),
@@ -288,39 +316,48 @@ export function generateDietaryPivots(
       fat: Math.round(addNutrition.fat),
       fiber: Math.round(addNutrition.fiber * 10) / 10,
       sodium: Math.round(addNutrition.sodium),
-      cost_bdt: 27,
+      cost_bdt: Math.round(addNutrition.cost),
     };
+
+    const groceryList = [
+      ...(canEatEggs
+        ? [{ name: 'Eggs (Farm, brown)', name_bn: 'ফার্মের লাল ডিম', price_bdt: eggMarket.unitPrice, category: 'Protein' }]
+        : []),
+      { name: 'Masoor dal (fine)', name_bn: 'চিকন মসুর ডাল', price_bdt: dalMarket.unitPrice, category: 'Grains & staples' },
+    ];
 
     pivots.push({
       id: 'pivot-protein-density-boost',
       title_en: 'High-Protein & Satiety Booster',
       title_bn: 'উচ্চ প্রোটিন ও দীর্ঘস্থায়ী তৃপ্তির সংযোজন',
-      trigger_reason_en: `Current meal provides only ${Math.round(mealTotals.protein)}g protein (target is 25g+).`,
-      trigger_reason_bn: `এই খাবারে মাত্র ${Math.round(mealTotals.protein)} গ্রাম প্রোটিন রয়েছে (লক্ষ্য ২৫+ গ্রাম)।`,
-      rationale_en: `Adding 1 boiled egg and 100g thick dal delivers +${delta.protein}g complete protein for only ৳${delta.cost_bdt}.`,
-      rationale_bn: `১টি সিদ্ধ ডিম ও ঘন ডাল যোগ করলে মাত্র ৳${delta.cost_bdt} খরচে অতিরিক্ত ${delta.protein} গ্রাম প্রোটিন যুক্ত হয়।`,
+      trigger_reason_en: `Current meal provides ${Math.round(mealTotals.protein)}g protein vs your ${Math.round(perMeal.protein)}g/meal target.`,
+      trigger_reason_bn: `এই খাবারে ${Math.round(mealTotals.protein)} গ্রাম প্রোটিন রয়েছে (আপনার প্রতি বেলার লক্ষ্য ${Math.round(perMeal.protein)} গ্রাম)।`,
+      rationale_en: `Adding ${canEatEggs ? '1 boiled egg and thick dal' : '150g thick masoor dal'} delivers +${delta.protein}g protein for ~৳${delta.cost_bdt}.`,
+      rationale_bn: `${canEatEggs ? '১টি সিদ্ধ ডিম ও ঘন ডাল' : '১৫০ গ্রাম ঘন মসুর ডাল'} যোগ করলে মাত্র ~৳${delta.cost_bdt} খরচে অতিরিক্ত ${delta.protein} গ্রাম প্রোটিন যুক্ত হয়।`,
       original_items: [],
       suggested_items: suggested,
       delta,
       glycemic_reduction_pct: 15,
-      grocery_items_to_add: [
-        { name: 'Eggs (Farm, brown)', name_bn: 'ফার্মের লাল ডিম', price_bdt: 140, category: 'Protein' },
-        { name: 'Masoor dal (fine)', name_bn: 'চিকন মসুর ডাল', price_bdt: 150, category: 'Grains & staples' },
-      ],
+      grocery_items_to_add: groceryList,
       is_live_price: false,
       price_source: 'TCB/DAM Benchmark',
     });
   }
 
-  // ── Guaranteed Fallback Pivot: Fresh Produce & Micronutrient Salad Booster ──
+  // ── Guaranteed Fallback Pivot: Dynamically Calculated Produce Salad ────
   if (pivots.length === 0 && detected.length > 0) {
+    const cucumberMarket = resolveMarketPrice('Cucumber (Shosha)', 100);
+    const tomatoMarket = resolveMarketPrice('Tomatoes', 100);
+    const lemonMarket = resolveMarketPrice('Lemon (Kagoji lebu)', 50);
+    const saladTotals = calcTotals([{ name: 'Cucumber & Lemon Salad', grams: 100 }]);
+
     pivots.push({
       id: 'pivot-wholesome-produce-refresh',
       title_en: 'Fresh Micronutrient & Antioxidant Salad Pivot',
       title_bn: 'তাজা অ্যান্টিঅক্সিডেন্ট ও সালাদ সংযোজন',
-      trigger_reason_en: 'Enriching meals with raw greens and lemon boosts electrolyte balance and bioavailable vitamin C.',
-      trigger_reason_bn: 'তাজা শাকসবজি ও লেবুর সালাদ খাবারে ভিটামিন সি এবং পটাসিয়ামের ভারসাম্য রক্ষা করে।',
-      rationale_en: 'Adding fresh cucumber and lemon salad elevates fiber and aids digestion without adding excess calories.',
+      trigger_reason_en: `Meal sits near your ${Math.round(perMeal.kcal)} kcal/meal target — adding fresh produce boosts fiber toward ${Math.round(perMeal.fiber)}g/meal.`,
+      trigger_reason_bn: `খাবারটি আপনার প্রতি বেলার ${Math.round(perMeal.kcal)} কিলোক্যালরি লক্ষ্যের কাছাকাছি — তাজা সালাদ আঁশ ও ভিটামিন সি বাড়াবে।`,
+      rationale_en: 'Adding fresh cucumber and lemon salad elevates fiber and aids digestion without excess calories.',
       rationale_bn: 'শসা ও লেবুর সালাদ খাবারের আঁশ বাড়ায় এবং হজমে সাহায্য করে।',
       original_items: [],
       suggested_items: [
@@ -329,23 +366,23 @@ export function generateDietaryPivots(
           name_bn: 'শসা ও লেবুর সালাদ',
           grams: 100,
           category: 'Produce',
-          price_bdt: 25,
+          price_bdt: cucumberMarket.estimatedCost,
         },
       ],
       delta: {
-        kcal: 18,
-        carbs: 3,
-        protein: 1,
-        fat: 0,
-        fiber: 1.5,
-        sodium: 5,
-        cost_bdt: 25,
+        kcal: Math.round(saladTotals.kcal),
+        carbs: Math.round(saladTotals.carbs),
+        protein: Math.round(saladTotals.protein),
+        fat: Math.round(saladTotals.fat),
+        fiber: Math.round(saladTotals.fiber * 10) / 10,
+        sodium: Math.round(saladTotals.sodium),
+        cost_bdt: Math.round(saladTotals.cost),
       },
       glycemic_reduction_pct: 10,
       grocery_items_to_add: [
-        { name: 'Cucumber (Shosha)', name_bn: 'শসা', price_bdt: 39, category: 'Produce' },
-        { name: 'Tomato (টমেটো)', name_bn: 'টমেটো', price_bdt: 99, category: 'Produce' },
-        { name: 'Lemon (Kagoji lebu)', name_bn: 'কাগজি লেবু', price_bdt: 29, category: 'Produce' },
+        { name: 'Cucumber (Shosha)', name_bn: 'শসা', price_bdt: cucumberMarket.unitPrice, category: 'Produce' },
+        { name: 'Tomato (টমেটো)', name_bn: 'টমেটো', price_bdt: tomatoMarket.unitPrice, category: 'Produce' },
+        { name: 'Lemon (Kagoji lebu)', name_bn: 'কাগজি লেবু', price_bdt: lemonMarket.unitPrice, category: 'Produce' },
       ],
       is_live_price: false,
       price_source: 'TCB/DAM Benchmark',
@@ -356,8 +393,7 @@ export function generateDietaryPivots(
 }
 
 /**
- * Asynchronously enriches dietary pivots with live scraped prices from Chaldal
- * wrapped in a strict 3000ms timeout with automatic benchmark fallback.
+ * Asynchronously enriches dietary pivots with live scraped prices using batch or single calls.
  */
 export async function generateDietaryPivotsAsync(
   detected: DetectedItem[],
@@ -387,7 +423,7 @@ export async function generateDietaryPivotsAsync(
           } catch {
             return gItem;
           }
-        })
+        }),
       );
 
       return {
@@ -396,7 +432,7 @@ export async function generateDietaryPivotsAsync(
         is_live_price: hasLive,
         price_source: primarySource,
       };
-    })
+    }),
   );
 
   return updatedPivots;

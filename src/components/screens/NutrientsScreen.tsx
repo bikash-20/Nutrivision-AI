@@ -479,6 +479,7 @@ function ExplainabilityVerdicts({ contributions, profile }: ExplainabilityVerdic
   const isDark = theme === 'dark';
   const { language, foodName } = useLanguage();
   const verdicts = useMemo(() => buildItemVerdicts(contributions), [contributions]);
+  const dynamicTargets = useMemo(() => getDynamicTargets(profile), [profile]);
   if (verdicts.length === 0) return null;
   const mealVerdict = buildMealVerdict(
     verdicts,
@@ -605,7 +606,7 @@ function ExplainabilityVerdicts({ contributions, profile }: ExplainabilityVerdic
                 color: T.ink,
               }}
             >
-              {localizedItemReason(v, language, foodName)}
+              {localizedItemReason(v, language, foodName, dynamicTargets)}
             </div>
           </motion.div>
         ))}
@@ -1155,7 +1156,7 @@ export default function NutrientsScreen({ detected = [], profile, onBack, onNavi
           <MacroDonut
             value={Math.round(carbs)}
             target={targets.carbs}
-            color={overCarbs ? '#C87428' : '#C87428'}
+            color={overCarbs ? '#C94A2A' : '#C87428'}
             label="Carbs"
             delay={0.18}
           />
