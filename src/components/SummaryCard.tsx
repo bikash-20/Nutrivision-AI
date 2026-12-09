@@ -211,7 +211,7 @@ export default function SummaryCard({ totals, itemCount, profile }: SummaryCardP
                         fontFamily: 'Inter',
                         fontSize: 11.5,
                         fontWeight: 700,
-                        color: '#2C1A11',
+                        color: isDark ? '#FAF4EC' : '#24130A',
                       }}
                     >
                       {m.label}
@@ -220,9 +220,9 @@ export default function SummaryCard({ totals, itemCount, profile }: SummaryCardP
                       style={{
                         height: 8,
                         borderRadius: 999,
-                        background: 'rgba(92, 60, 46, 0.12)',
+                        background: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(92, 60, 46, 0.14)',
                         overflow: 'hidden',
-                        border: '1px solid rgba(255, 255, 255, 0.65)',
+                        border: isDark ? '1px solid rgba(255, 255, 255, 0.14)' : '1px solid rgba(255, 255, 255, 0.72)',
                         boxShadow: 'inset 0 1px 2px rgba(61, 39, 29, 0.12)',
                       }}
                     >
@@ -233,7 +233,7 @@ export default function SummaryCard({ totals, itemCount, profile }: SummaryCardP
                         style={{
                           height: '100%',
                           background: m.label.includes('Prot') || m.label.includes('প্রোটিন')
-                            ? 'linear-gradient(90deg, #684A37 0%, #3D271D 100%)'
+                            ? (isDark ? 'linear-gradient(90deg, #E8C49A 0%, #D0AE92 100%)' : 'linear-gradient(90deg, #684A37 0%, #3D271D 100%)')
                             : m.label.includes('Carb') || m.label.includes('কার্বো')
                             ? 'linear-gradient(90deg, #E08238 0%, #C87428 100%)'
                             : 'linear-gradient(90deg, #3B8258 0%, #2D6A4F 100%)',
@@ -248,7 +248,7 @@ export default function SummaryCard({ totals, itemCount, profile }: SummaryCardP
                         fontFamily: "'Inter', sans-serif",
                         fontSize: 11.5,
                         fontWeight: 700,
-                        color: '#3D271D',
+                        color: isDark ? '#E8D6C8' : '#24130A',
                         textAlign: 'right',
                       }}
                     >

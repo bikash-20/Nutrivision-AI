@@ -537,7 +537,7 @@ function UserApp({
       <PhoneFrame
         onLogoClick={onGoToLanding}
         headerRight={
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div className="app-header-actions" style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
             <LanguageToggle />
             <button
               type="button"
@@ -551,8 +551,8 @@ function UserApp({
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                width: 38,
-                height: 38,
+                width: 36,
+                height: 36,
                 borderRadius: '50%',
                 border: isDark ? '1.2px solid rgba(255, 255, 255, 0.2)' : '1.2px solid rgba(255, 255, 255, 0.55)',
                 background: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 245, 235, 0.25)',
@@ -563,13 +563,15 @@ function UserApp({
                   : '0 4px 14px rgba(0, 0, 0, 0.15), inset 0 1px 1.5px rgba(255, 255, 255, 0.6)',
                 color: isDark ? '#F9F2E4' : '#FFF7EE',
                 cursor: 'pointer',
+                flexShrink: 0,
                 transition: 'transform 160ms ease, box-shadow 160ms ease',
               }}
             >
-              <Settings size={18} strokeWidth={2} />
+              <Settings size={17} strokeWidth={2} />
             </button>
             <button
               type="button"
+              className="app-header-room-btn"
               onClick={() => {
                 setSettingsOpen(false);
                 setRoomOpen((open) => !open);
@@ -580,9 +582,9 @@ function UserApp({
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
-                gap: 6,
-                height: 38,
-                padding: '0 12px',
+                gap: 5,
+                height: 36,
+                padding: '0 10px',
                 borderRadius: 999,
                 border: roomOpen
                   ? '1.2px solid rgba(255, 255, 255, 0.85)'
@@ -603,14 +605,16 @@ function UserApp({
                   : '0 4px 14px rgba(0, 0, 0, 0.15), inset 0 1px 1.5px rgba(255, 255, 255, 0.6)',
                 color: roomOpen ? (isDark ? '#24130A' : '#FFF7EE') : isDark ? '#F9F2E4' : '#FFF7EE',
                 fontFamily: 'Inter',
-                fontSize: 12.5,
+                fontSize: 12,
                 fontWeight: 700,
                 cursor: 'pointer',
+                flexShrink: 0,
+                whiteSpace: 'nowrap',
                 transition: 'transform 160ms ease, background 160ms ease, color 160ms ease',
               }}
             >
               <Users size={15} strokeWidth={2.2} />
-              <span>{activeRoomCode || (language === 'bn' ? 'রুম' : 'Room')}</span>
+              <span className="app-header-room-label">{activeRoomCode || (language === 'bn' ? 'রুম' : 'Room')}</span>
               {activeRoomCode && (
                 <span
                   aria-hidden="true"

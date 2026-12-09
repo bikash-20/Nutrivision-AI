@@ -515,31 +515,34 @@ export default function GroceryScreen({ profile }: GroceryScreenProps) {
             marginBottom: 8,
           }}
         >
-          <div>
+          <div style={{ minWidth: 0, flex: 1 }}>
             <h2
               style={{
                 fontFamily: 'var(--font-serif)',
                 fontSize: 24,
                 fontWeight: 600,
-                color: isDark ? '#FAF4EC' : '#2C1A11',
+                color: isDark ? '#FAF4EC' : '#FFF7EE',
                 letterSpacing: '-0.015em',
                 margin: 0,
               }}
             >
               {isBn ? 'স্মার্ট বাজার পরিকল্পনা' : 'Smart Grocery Planner'}
             </h2>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 6 }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
               {profileConstraints.map((c) => (
                 <span
                   key={c}
                   style={{
                     fontFamily: 'Inter',
-                    fontSize: 10,
+                    fontSize: 11,
                     fontWeight: 700,
-                    padding: '2px 8px',
+                    padding: '3px 10px',
                     borderRadius: 999,
-                    background: isDark ? 'rgba(255,255,255,0.08)' : 'rgba(61,39,29,0.08)',
-                    color: isDark ? '#E8C49A' : '#5C3A27',
+                    background: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(255, 248, 240, 0.22)',
+                    border: isDark ? '1px solid rgba(255, 255, 255, 0.20)' : '1px solid rgba(255, 248, 240, 0.42)',
+                    color: '#FFF7EE',
+                    backdropFilter: 'blur(10px)',
+                    WebkitBackdropFilter: 'blur(10px)',
                   }}
                 >
                   {c}
@@ -548,17 +551,19 @@ export default function GroceryScreen({ profile }: GroceryScreenProps) {
             </div>
           </div>
 
-          <ConfidenceRing
-            value={plannedPct}
-            size={52}
-            stroke={4.5}
-            color={overBudget ? '#DC2626' : '#2D6A4F'}
-            delay={0.12}
-          >
-            <span className="tnum" style={{ fontSize: 10, fontFamily: 'Inter', fontWeight: 700 }}>
-              {isBn ? toBengaliDigits(plannedPct) : plannedPct}%
-            </span>
-          </ConfidenceRing>
+          <div style={{ flexShrink: 0 }}>
+            <ConfidenceRing
+              value={plannedPct}
+              size={54}
+              stroke={4.5}
+              color={overBudget ? '#F87171' : '#4ADE80'}
+              delay={0.12}
+            >
+              <span className="tnum" style={{ fontSize: 11, fontFamily: 'Inter', fontWeight: 700, color: '#FFF7EE' }}>
+                {isBn ? toBengaliDigits(plannedPct) : plannedPct}%
+              </span>
+            </ConfidenceRing>
+          </div>
         </motion.div>
 
         {/* Dual Budget Intelligence Card (Planned vs Bought vs Weekly Cap) */}
@@ -571,36 +576,36 @@ export default function GroceryScreen({ profile }: GroceryScreenProps) {
             borderRadius: 20,
             padding: '14px 16px',
             marginBottom: 14,
-            background: isDark ? 'rgba(42, 32, 27, 0.92)' : 'rgba(255, 248, 240, 0.82)',
+            background: isDark ? 'rgba(42, 32, 27, 0.92)' : 'rgba(255, 250, 244, 0.92)',
             border: overBudget
               ? '1.5px solid rgba(220, 38, 38, 0.45)'
               : isDark
               ? '1px solid rgba(255, 255, 255, 0.14)'
-              : '1.5px solid rgba(255, 255, 255, 0.88)',
+              : '1.5px solid rgba(255, 255, 255, 0.92)',
           }}
         >
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8, marginBottom: 10 }}>
+          <div className="grocery-budget-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8, marginBottom: 10 }}>
             <div>
-              <div style={{ fontFamily: 'Inter', fontSize: 10, fontWeight: 600, color: isDark ? '#D8C4B6' : '#8E674F' }}>
+              <div style={{ fontFamily: 'Inter', fontSize: 10.5, fontWeight: 600, color: isDark ? '#D8C4B6' : '#5C3A27' }}>
                 {isBn ? 'পরিকল্পিত মোট' : 'Planned Basket'}
               </div>
-              <div className="tnum" style={{ fontFamily: 'var(--font-serif)', fontSize: 18, fontWeight: 700, color: overBudget ? '#DC2626' : (isDark ? '#FAF4EC' : '#24130A') }}>
+              <div className="tnum" style={{ fontFamily: 'var(--font-serif)', fontSize: 18, fontWeight: 700, color: overBudget ? (isDark ? '#FCA5A5' : '#DC2626') : (isDark ? '#FAF4EC' : '#24130A') }}>
                 ৳{isBn ? toBengaliDigits(plannedTotal) : plannedTotal}
               </div>
             </div>
             <div>
-              <div style={{ fontFamily: 'Inter', fontSize: 10, fontWeight: 600, color: isDark ? '#D8C4B6' : '#8E674F' }}>
+              <div style={{ fontFamily: 'Inter', fontSize: 10.5, fontWeight: 600, color: isDark ? '#D8C4B6' : '#5C3A27' }}>
                 {isBn ? 'কেনা হয়েছে' : 'Bought'}
               </div>
-              <div className="tnum" style={{ fontFamily: 'var(--font-serif)', fontSize: 18, fontWeight: 700, color: '#2D6A4F' }}>
+              <div className="tnum" style={{ fontFamily: 'var(--font-serif)', fontSize: 18, fontWeight: 700, color: isDark ? '#86EFAC' : '#166534' }}>
                 ৳{isBn ? toBengaliDigits(totalSpent) : totalSpent}
               </div>
             </div>
             <div style={{ textAlign: 'right' }}>
-              <div style={{ fontFamily: 'Inter', fontSize: 10, fontWeight: 600, color: isDark ? '#D8C4B6' : '#8E674F' }}>
+              <div style={{ fontFamily: 'Inter', fontSize: 10.5, fontWeight: 600, color: isDark ? '#D8C4B6' : '#5C3A27' }}>
                 {isBn ? 'সাপ্তাহিক সীমা' : 'Weekly Cap'}
               </div>
-              <div className="tnum" style={{ fontFamily: 'var(--font-serif)', fontSize: 18, fontWeight: 700, color: '#C87428' }}>
+              <div className="tnum" style={{ fontFamily: 'var(--font-serif)', fontSize: 18, fontWeight: 700, color: isDark ? '#F5B971' : '#A85C16' }}>
                 ৳{isBn ? toBengaliDigits(weeklyCap) : weeklyCap}
               </div>
             </div>
@@ -749,7 +754,7 @@ export default function GroceryScreen({ profile }: GroceryScreenProps) {
                       <div style={{ fontFamily: 'Inter', fontSize: 12.5, fontWeight: 600, color: isDark ? '#FAF4EC' : '#24130A' }}>
                         {isBn ? hit.name_bn : hit.name}
                       </div>
-                      <div style={{ fontFamily: 'Inter', fontSize: 10.5, color: isDark ? '#D8C4B6' : '#8E674F' }}>
+                      <div style={{ fontFamily: 'Inter', fontSize: 10.5, color: isDark ? '#D8C4B6' : '#5C3A27' }}>
                         {hit.category} · 1 {hit.unit}
                       </div>
                     </div>
@@ -995,16 +1000,20 @@ export default function GroceryScreen({ profile }: GroceryScreenProps) {
                 gap: 5,
                 padding: '8px 13px',
                 borderRadius: 999,
-                background: confirmingClear ? '#A8361A' : 'rgba(254, 226, 226, 0.72)',
-                border: `1px solid ${confirmingClear ? '#7A2412' : 'rgba(239, 68, 68, 0.35)'}`,
+                background: confirmingClear
+                  ? '#A8361A'
+                  : isDark
+                  ? 'rgba(239, 68, 68, 0.16)'
+                  : 'rgba(254, 226, 226, 0.88)',
+                border: `1px solid ${confirmingClear ? '#7A2412' : 'rgba(239, 68, 68, 0.42)'}`,
                 fontFamily: 'Inter',
                 fontSize: 11.5,
                 fontWeight: 700,
-                color: confirmingClear ? '#FFFFFF' : '#991B1B',
+                color: confirmingClear ? '#FFFFFF' : (isDark ? '#FCA5A5' : '#991B1B'),
                 cursor: 'pointer',
               }}
             >
-              <Trash size={12} color={confirmingClear ? '#FFFFFF' : '#DC2626'} />
+              <Trash size={12} color={confirmingClear ? '#FFFFFF' : (isDark ? '#FCA5A5' : '#DC2626')} />
               {confirmingClear ? (isBn ? 'নিশ্চিত করুন' : 'Confirm clear') : (isBn ? 'সব মুছুন' : 'Clear all')}
             </motion.button>
           )}
@@ -1049,7 +1058,7 @@ export default function GroceryScreen({ profile }: GroceryScreenProps) {
 
         {/* Filter Pills (All / To Buy / Bought) */}
         {totalItems > 0 && (
-          <div style={{ display: 'flex', gap: 6, marginBottom: 14 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
             {(
               [
                 { id: 'all', label: isBn ? `সব (${toBengaliDigits(totalItems)})` : `All (${totalItems})` },
@@ -1389,7 +1398,7 @@ export default function GroceryScreen({ profile }: GroceryScreenProps) {
                               padding: 0,
                             }}
                           >
-                            <Trash2 size={12} color="#8E674F" strokeWidth={2} />
+                            <Trash2 size={13} color={isDark ? '#E8D6C8' : '#5C3A27'} strokeWidth={2.1} />
                           </motion.button>
                         </div>
                       </motion.div>

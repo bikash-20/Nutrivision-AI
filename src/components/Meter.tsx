@@ -71,14 +71,6 @@ export function MiniBar({
   );
 }
 
-const METER_LABEL_STYLE = {
-  fontFamily: 'Inter',
-  fontSize: 11,
-  fontWeight: 600,
-  color: T.inkSoft,
-  letterSpacing: '0.02em',
-} as const;
-
 const METER_VALUE_STYLE = {
   fontFamily: 'Inter',
   fontSize: 11,
@@ -127,7 +119,17 @@ export function MacroMeter({
           marginBottom: 4,
         }}
       >
-        <span style={METER_LABEL_STYLE}>{label}</span>
+        <span
+          style={{
+            fontFamily: 'Inter',
+            fontSize: 11,
+            fontWeight: 600,
+            color: T.inkSoft,
+            letterSpacing: '0.02em',
+          }}
+        >
+          {label}
+        </span>
         <span
           className="tnum"
           style={{ ...METER_VALUE_STYLE, color: over ? T.accentWarn : T.inkSoft }}

@@ -66,7 +66,7 @@ export default function BottomNav({ active, onChange }: BottomNavProps) {
       }}
     >
       <motion.div
-        className="glass-card"
+        className="glass-card bottom-nav-dock"
         role="tablist"
         aria-label={isBn ? 'অ্যাপ নেভিগেশন' : 'App navigation'}
         onKeyDown={onKeyDown}
@@ -76,20 +76,20 @@ export default function BottomNav({ active, onChange }: BottomNavProps) {
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          minHeight: 86,
-          borderRadius: 36,
-          padding: '6px 10px',
+          minHeight: 76,
+          borderRadius: 32,
+          padding: '6px 8px',
           background: isDark
-            ? 'linear-gradient(145deg, rgba(35, 25, 20, 0.92) 0%, rgba(20, 14, 11, 0.95) 100%)'
-            : 'linear-gradient(135deg, rgba(255, 248, 240, 0.65) 0%, rgba(246, 232, 218, 0.48) 100%)',
+            ? 'linear-gradient(145deg, rgba(35, 25, 20, 0.94) 0%, rgba(20, 14, 11, 0.96) 100%)'
+            : 'linear-gradient(135deg, rgba(255, 250, 244, 0.92) 0%, rgba(246, 234, 220, 0.88) 100%)',
           backdropFilter: 'blur(32px) saturate(160%)',
           WebkitBackdropFilter: 'blur(32px) saturate(160%)',
           border: isDark
-            ? '1.5px solid rgba(255, 255, 255, 0.12)'
-            : '1.5px solid rgba(255, 255, 255, 0.82)',
+            ? '1.5px solid rgba(255, 255, 255, 0.14)'
+            : '1.5px solid rgba(255, 255, 255, 0.92)',
           boxShadow: isDark
             ? '0 12px 40px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255,255,255,0.1)'
-            : '0 20px 48px -10px rgba(61, 39, 29, 0.22), inset 0 1.5px 2px rgba(255, 255, 255, 0.9)',
+            : '0 20px 48px -10px rgba(36, 18, 10, 0.34), inset 0 1.5px 2px rgba(255, 255, 255, 0.95)',
         }}
       >
         {TABS.map((t, i) => {

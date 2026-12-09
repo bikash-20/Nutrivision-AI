@@ -920,7 +920,7 @@ export default function NutrientsScreen({ detected = [], profile, onBack, onNavi
             fontFamily: 'var(--font-serif)',
             fontSize: 24,
             fontWeight: 600,
-            color: isDark ? '#FAF4EC' : '#2C1A11',
+            color: isDark ? '#FAF4EC' : '#FFF7EE',
             letterSpacing: '-0.015em',
           }}
         >
@@ -950,20 +950,21 @@ export default function NutrientsScreen({ detected = [], profile, onBack, onNavi
               display: 'inline-flex',
               alignItems: 'center',
               gap: 5,
-              background: 'rgba(255, 250, 244, 0.72)',
-              border: '1px solid rgba(255, 255, 255, 0.85)',
-              boxShadow: 'inset 0 1px 1.5px rgba(255, 255, 255, 0.85)',
+              background: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(255, 250, 244, 0.90)',
+              border: isDark ? '1px solid rgba(255, 255, 255, 0.18)' : '1px solid rgba(255, 255, 255, 0.92)',
+              boxShadow: isDark ? '0 4px 12px rgba(0, 0, 0, 0.35)' : 'inset 0 1px 1.5px rgba(255, 255, 255, 0.9)',
               padding: '6px 12px',
               borderRadius: 999,
               fontFamily: 'Inter',
               fontSize: 11.5,
               fontWeight: 600,
-              color: '#3D271D',
+              color: isDark ? '#FAF4EC' : '#24130A',
               cursor: 'pointer',
-              minHeight: 32,
+              minHeight: 34,
+              flexShrink: 0,
             }}
           >
-            <Share2 size={12} color="#8E674F" /> {language === 'bn' ? 'শেয়ার' : 'Share'}
+            <Share2 size={12} color={isDark ? '#E8C49A' : '#5C3A27'} /> {language === 'bn' ? 'শেয়ার' : 'Share'}
           </motion.button>
         )}
       </div>
@@ -973,10 +974,10 @@ export default function NutrientsScreen({ detected = [], profile, onBack, onNavi
         transition={{ duration: 0.4, delay: 0.08 }}
         style={{
           fontFamily: 'Inter',
-          fontSize: 13,
-          color: isDark ? '#D8C4B6' : '#684A37',
+          fontSize: 13.5,
+          color: isDark ? '#E8D6C8' : 'rgba(255, 242, 229, 0.92)',
           margin: '4px 0 20px',
-          lineHeight: 1.4,
+          lineHeight: 1.45,
           fontWeight: 500,
         }}
       >
@@ -1203,7 +1204,7 @@ export default function NutrientsScreen({ detected = [], profile, onBack, onNavi
               fontFamily: 'var(--font-serif)',
               fontSize: 16,
               fontWeight: 600,
-              color: '#2C1A11',
+              color: isDark ? '#FAF4EC' : '#24130A',
               letterSpacing: '-0.015em',
             }}
           >
@@ -1219,14 +1220,14 @@ export default function NutrientsScreen({ detected = [], profile, onBack, onNavi
               fontFamily: 'Inter',
               fontSize: 10.5,
               fontWeight: 600,
-              color: '#684A37',
-              padding: '3px 8px',
+              color: isDark ? '#E8D6C8' : '#432617',
+              padding: '3px 9px',
               borderRadius: 999,
-              background: 'rgba(255, 250, 244, 0.72)',
-              border: '1px solid rgba(255, 255, 255, 0.85)',
+              background: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 250, 244, 0.88)',
+              border: isDark ? '1px solid rgba(255, 255, 255, 0.14)' : '1px solid rgba(255, 255, 255, 0.90)',
             }}
           >
-            <Info size={11} color="#8E674F" /> {language === 'bn' ? 'লক্ষ্যের সাথে তুলনা' : 'vs targets'}
+            <Info size={11} color={isDark ? '#E8C49A' : '#5E3A26'} /> {language === 'bn' ? 'লক্ষ্যের সাথে তুলনা' : 'vs targets'}
           </div>
         </div>
 
@@ -1421,7 +1422,7 @@ export default function NutrientsScreen({ detected = [], profile, onBack, onNavi
               <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700, color: isDark ? '#F9F2E4' : '#24130A', fontFamily: 'var(--font-serif)', letterSpacing: '-0.015em' }}>
                 {language === 'bn' ? '💡 খাদ্যাভ্যাস পরিবর্তন ও স্মার্ট বাজার' : '💡 Smart Dietary Pivot & Market Intelligence'}
               </h3>
-              <p style={{ margin: '3px 0 0', fontSize: 11.5, color: isDark ? 'rgba(249, 242, 228, 0.65)' : '#684A37', fontWeight: 500 }}>
+              <p style={{ margin: '3px 0 0', fontSize: 11.5, color: isDark ? 'rgba(249, 242, 228, 0.72)' : '#432617', fontWeight: 500 }}>
                 {language === 'bn' ? 'ক্লিনিক্যাল লক্ষ্য ও স্থানীয় বাজারদরের সুনির্দিষ্ট সমন্বয়' : 'Tailored meal swap with exact macro & BDT market deltas'}
               </p>
             </div>
@@ -1437,16 +1438,18 @@ export default function NutrientsScreen({ detected = [], profile, onBack, onNavi
                   style={{
                     padding: '16px 16px',
                     borderRadius: 18,
-                    background: 'rgba(255, 250, 244, 0.72)',
-                    border: '1px solid rgba(255, 255, 255, 0.85)',
-                    boxShadow: 'inset 0 1px 1.5px rgba(255, 255, 255, 0.85), 0 6px 16px -6px rgba(61, 39, 29, 0.08)',
+                    background: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 252, 248, 0.90)',
+                    border: isDark ? '1px solid rgba(255, 255, 255, 0.12)' : '1px solid rgba(255, 255, 255, 0.92)',
+                    boxShadow: isDark
+                      ? '0 6px 16px -6px rgba(0, 0, 0, 0.45)'
+                      : 'inset 0 1px 1.5px rgba(255, 255, 255, 0.92), 0 6px 16px -6px rgba(61, 39, 29, 0.08)',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                    <span style={{ fontSize: 13.5, fontWeight: 700, color: '#3D271D' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 6 }}>
+                    <span style={{ fontSize: 13.5, fontWeight: 700, color: isDark ? '#FAF4EC' : '#24130A' }}>
                       {language === 'bn' ? pivot.title_bn : pivot.title_en}
                     </span>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
                       {pivot.is_live_price && (
                         <span
                           style={{
@@ -1454,9 +1457,9 @@ export default function NutrientsScreen({ detected = [], profile, onBack, onNavi
                             fontWeight: 700,
                             padding: '2px 8px',
                             borderRadius: 999,
-                            background: 'rgba(34, 197, 94, 0.14)',
-                            border: '1px solid rgba(34, 197, 94, 0.3)',
-                            color: '#15803D',
+                            background: isDark ? 'rgba(34, 197, 94, 0.18)' : 'rgba(34, 197, 94, 0.14)',
+                            border: '1px solid rgba(34, 197, 94, 0.35)',
+                            color: isDark ? '#86EFAC' : '#15803D',
                             display: 'inline-flex',
                             alignItems: 'center',
                             gap: 4,
@@ -1481,9 +1484,9 @@ export default function NutrientsScreen({ detected = [], profile, onBack, onNavi
                           fontWeight: 700,
                           padding: '2px 8px',
                           borderRadius: 999,
-                          background: 'rgba(34, 197, 94, 0.14)',
-                          border: '1px solid rgba(34, 197, 94, 0.3)',
-                          color: '#15803D',
+                          background: isDark ? 'rgba(34, 197, 94, 0.18)' : 'rgba(34, 197, 94, 0.14)',
+                          border: '1px solid rgba(34, 197, 94, 0.35)',
+                          color: isDark ? '#86EFAC' : '#15803D',
                         }}
                       >
                         {language === 'bn' ? `গ্লাইসেমিক লোড -${toBengaliDigits(pivot.glycemic_reduction_pct)}%` : `-${pivot.glycemic_reduction_pct}% Glycemic`}
@@ -1491,7 +1494,7 @@ export default function NutrientsScreen({ detected = [], profile, onBack, onNavi
                     </div>
                   </div>
 
-                  <p style={{ margin: '0 0 10px', fontSize: 12, color: '#3D271D', lineHeight: 1.45 }}>
+                  <p style={{ margin: '0 0 10px', fontSize: 12.5, color: isDark ? 'rgba(249, 242, 228, 0.85)' : '#3D2214', lineHeight: 1.5 }}>
                     {language === 'bn' ? pivot.rationale_bn : pivot.rationale_en}
                   </p>
 
@@ -1559,9 +1562,9 @@ export default function NutrientsScreen({ detected = [], profile, onBack, onNavi
                         fontWeight: 700,
                         padding: '4px 8px',
                         borderRadius: 8,
-                        background: pivot.is_live_price ? 'rgba(34, 197, 94, 0.14)' : 'rgba(92, 60, 46, 0.08)',
-                        color: pivot.is_live_price ? '#15803D' : '#3D271D',
-                        border: pivot.is_live_price ? '1px solid rgba(34, 197, 94, 0.3)' : '1px solid rgba(92, 60, 46, 0.15)',
+                        background: pivot.is_live_price ? 'rgba(34, 197, 94, 0.16)' : (isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(92, 60, 46, 0.09)'),
+                        color: pivot.is_live_price ? (isDark ? '#86EFAC' : '#15803D') : (isDark ? '#FAF4EC' : '#24130A'),
+                        border: pivot.is_live_price ? '1px solid rgba(34, 197, 94, 0.35)' : (isDark ? '1px solid rgba(255, 255, 255, 0.16)' : '1px solid rgba(92, 60, 46, 0.18)'),
                         display: 'inline-flex',
                         alignItems: 'center',
                         gap: 3,

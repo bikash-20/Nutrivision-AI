@@ -62,54 +62,67 @@ export default function PhoneFrame({ children, headerRight, footer, onLogoClick 
 
         {/* App header */}
         <div
+          className="app-mobile-header"
           style={{
             position: 'relative',
             zIndex: 3,
             // Reserve space for the iOS status bar / browser URL bar so the
             // header doesn't slide under the device chrome.
-            paddingTop: 'calc(env(safe-area-inset-top, 0px) + 12px)',
-            paddingBottom: 12,
-            paddingLeft: 22,
-            paddingRight: 22,
+            paddingTop: 'calc(env(safe-area-inset-top, 0px) + 10px)',
+            paddingBottom: 10,
+            paddingLeft: 16,
+            paddingRight: 16,
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
-            background: 'transparent',
+            gap: 8,
+            background: isDark ? 'rgba(27, 20, 17, 0.55)' : 'rgba(42, 22, 13, 0.36)',
+            backdropFilter: 'blur(20px)',
+            WebkitBackdropFilter: 'blur(20px)',
+            borderBottom: '1px solid rgba(255, 255, 255, 0.12)',
             flexShrink: 0,
           }}
         >
           <button
             type="button"
+            className="app-mobile-brand"
             onClick={onLogoClick}
             aria-label={isBn ? 'হোম পেজে যান' : 'Go to landing page'}
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: 10,
+              gap: 8,
               padding: 0,
               border: 'none',
               background: 'transparent',
               cursor: onLogoClick ? 'pointer' : 'default',
+              minWidth: 0,
+              flexShrink: 1,
             }}
           >
             <img
               src="/icon-96.png"
               alt=""
               aria-hidden="true"
-              width={28}
-              height={28}
+              width={26}
+              height={26}
               style={{
                 borderRadius: 8,
+                flexShrink: 0,
                 boxShadow: '0 4px 12px rgba(61, 39, 29, 0.22)',
               }}
             />
             <span
+              className="app-mobile-brand-text"
               style={{
                 fontFamily: "var(--font-serif)",
                 fontWeight: 600,
-                fontSize: 22,
+                fontSize: 19,
                 color: isDark ? '#F9F2E4' : '#FFF7EE',
                 letterSpacing: '-0.015em',
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
               }}
             >
               {isBn ? 'নিউট্রিভিশন' : 'NutriVision'}
@@ -126,10 +139,12 @@ export default function PhoneFrame({ children, headerRight, footer, onLogoClick 
             zIndex: 2,
             flex: 1,
             minHeight: 0,
+            overflowX: 'hidden',
             overflowY: 'auto',
+            WebkitOverflowScrolling: 'touch',
             overscrollBehavior: 'contain',
             paddingTop: 8,
-            paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 120px)',
+            paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 112px)',
           }}
         >
           {children}

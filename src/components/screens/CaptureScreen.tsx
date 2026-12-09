@@ -1168,13 +1168,14 @@ export default function CaptureScreen({
                 display: 'flex',
                 alignItems: 'center',
                 gap: 12,
-                color: '#684A37',
+                color: isDark ? '#E8D6C8' : '#3D2214',
                 fontFamily: 'var(--font-sans)',
                 fontSize: 13.5,
-                lineHeight: 1.4,
+                lineHeight: 1.45,
+                fontWeight: 500,
               }}
             >
-              <History size={18} color="#96735B" strokeWidth={1.8} />
+              <History size={18} color={isDark ? '#E8C49A' : '#5E3A26'} strokeWidth={1.9} />
               <span>
                 {isBn ? 'খাবার নথিভুক্ত করা হলে তা এখানে দেখা যাবে।' : 'Your last few meals will appear here once you log them.'}
               </span>

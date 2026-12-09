@@ -598,8 +598,8 @@ export default function CoachScreen({ profile, sessionKey, localOnly = false }: 
 
   return (
     <LocalizedContent>
-      {/* Root Layout Container with guaranteed 160px bottom dock clearance */}
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingBottom: 24 }}>
+      {/* Root Layout Container with responsive mobile gutter */}
+      <div className="coach-screen-root" style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: '8px var(--screen-gutter, 20px) 24px' }}>
         {/* Header Title & Persona Switcher */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
@@ -981,13 +981,14 @@ export default function CoachScreen({ profile, sessionKey, localOnly = false }: 
 
         {/* Input Bar with Attachment, Mic, and Send */}
         <div
-          className="champagne-panel"
+          className="champagne-panel coach-composer-bar"
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: 8,
-            padding: '6px 10px',
+            gap: 6,
+            padding: '6px 8px',
             borderRadius: 999,
+            maxWidth: '100%',
             boxShadow: isDark
               ? '0 8px 30px rgba(0, 0, 0, 0.45)'
               : 'inset 0 1.5px 2px rgba(255, 255, 255, 0.9), 0 8px 28px rgba(44, 26, 17, 0.12)',
@@ -1102,12 +1103,13 @@ export default function CoachScreen({ profile, sessionKey, localOnly = false }: 
             }
             style={{
               flex: 1,
+              minWidth: 0,
               border: 'none',
               outline: 'none',
               background: 'transparent',
               fontSize: 'var(--text-base)',
               color: isDark ? '#F9F2E4' : '#2C1A11',
-              padding: '6px 8px',
+              padding: '6px 6px',
             }}
           />
 
@@ -1123,8 +1125,9 @@ export default function CoachScreen({ profile, sessionKey, localOnly = false }: 
                 : (isDark ? '#D0AE92' : 'linear-gradient(145deg, #3D271D 0%, #24140D 100%)'),
               border: 'none',
               borderRadius: '50%',
-              width: 36,
-              height: 36,
+              width: 38,
+              height: 38,
+              flexShrink: 0,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',

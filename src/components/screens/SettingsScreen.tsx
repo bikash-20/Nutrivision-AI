@@ -94,14 +94,28 @@ export default function SettingsScreen({ onBack }: { onBack: () => void }) {
       <section style={{ display: 'flex', flexDirection: 'column', gap: 14, padding: '8px 18px 24px' }}>
         <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
           <div>
-            <h1 style={{ margin: 0, color: T.ink, fontSize: 24, fontFamily: 'Fraunces, Georgia, serif' }}>
+            <h1 style={{ margin: 0, color: isDark ? '#FAF4EC' : '#FFF7EE', fontSize: 24, fontFamily: 'var(--font-serif)' }}>
               {isBn ? 'সেটিংস' : 'Settings'}
             </h1>
-            <p style={{ margin: '5px 0 0', color: T.inkSoft, fontSize: 13 }}>
+            <p style={{ margin: '5px 0 0', color: isDark ? '#E8D6C8' : 'rgba(255, 242, 229, 0.92)', fontSize: 13 }}>
               {isBn ? 'স্থানীয় AI মডেল ও অফলাইন পরিষেবা' : 'Local AI models and offline services'}
             </p>
           </div>
-          <button type="button" onClick={onBack} style={{ ...inputStyle, width: 'auto', minHeight: 40, cursor: 'pointer' }}>
+          <button
+            type="button"
+            onClick={onBack}
+            style={{
+              ...inputStyle,
+              width: 'auto',
+              minHeight: 40,
+              padding: '8px 16px',
+              borderRadius: 999,
+              fontWeight: 700,
+              fontSize: 13,
+              cursor: 'pointer',
+              flexShrink: 0,
+            }}
+          >
             {isBn ? 'সম্পন্ন' : 'Done'}
           </button>
         </header>

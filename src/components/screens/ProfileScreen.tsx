@@ -625,10 +625,10 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
         <p
           style={{
             fontFamily: 'Inter',
-            fontSize: 13,
-            color: isDark ? '#D8C4B6' : '#684A37',
-            margin: '4px 0 16px',
-            lineHeight: 1.4,
+            fontSize: 13.5,
+            color: isDark ? '#E8D6C8' : 'rgba(255, 242, 229, 0.92)',
+            margin: '6px 0 16px',
+            lineHeight: 1.45,
             fontWeight: 500,
           }}
         >
@@ -806,54 +806,54 @@ export default function ProfileScreen({ profile, onProfileChange, session, onSig
             initial={{ opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.4, delay: 0.08 }}
-            className="champagne-panel"
+            className="champagne-panel profile-stats-grid"
             style={{
               borderRadius: 22,
               padding: '16px 18px',
               marginBottom: 22,
               display: 'flex',
               gap: 12,
-              background: isDark ? 'rgba(42, 32, 27, 0.92)' : 'rgba(255, 248, 240, 0.72)',
+              background: isDark ? 'rgba(42, 32, 27, 0.92)' : 'rgba(255, 250, 244, 0.90)',
               backdropFilter: 'blur(20px)',
               WebkitBackdropFilter: 'blur(20px)',
-              border: isDark ? '1px solid rgba(255, 255, 255, 0.14)' : '1.5px solid rgba(255, 255, 255, 0.85)',
+              border: isDark ? '1px solid rgba(255, 255, 255, 0.14)' : '1.5px solid rgba(255, 255, 255, 0.92)',
               boxShadow: isDark
                 ? '0 8px 32px rgba(0,0,0,0.4)'
-                : 'inset 0 1.5px 2px rgba(255, 255, 255, 0.85), 0 16px 40px -10px rgba(61, 39, 29, 0.16)',
+                : 'inset 0 1.5px 2px rgba(255, 255, 255, 0.92), 0 16px 40px -10px rgba(61, 39, 29, 0.16)',
             }}
           >
-            <div style={{ flex: 1, textAlign: 'center' }}>
-              <div className="tnum" style={{ fontFamily: 'var(--font-serif)', fontSize: 20, fontWeight: 700, color: isDark ? '#FAF4EC' : '#2C1A11' }}>
+            <div style={{ flex: 1, textAlign: 'center', minWidth: 0 }}>
+              <div className="tnum" style={{ fontFamily: 'var(--font-serif)', fontSize: 20, fontWeight: 700, color: isDark ? '#FAF4EC' : '#24130A' }}>
                 {isBn ? toBengaliDigits(stats?.totalMeals ?? 0) : (stats?.totalMeals ?? 0)}
               </div>
-              <div style={{ fontFamily: 'Inter', fontSize: 10.5, fontWeight: 600, color: isDark ? '#D8C4B6' : '#8E674F', marginTop: 2 }}>
+              <div style={{ fontFamily: 'Inter', fontSize: 10.5, fontWeight: 600, color: isDark ? '#D8C4B6' : '#5C3A27', marginTop: 2 }}>
                 {isBn ? 'নথিভুক্ত খাবার' : 'meals logged'}
               </div>
             </div>
-            <div style={{ width: 1, background: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(92, 60, 46, 0.15)', alignSelf: 'stretch' }} />
-            <div style={{ flex: 1, textAlign: 'center' }}>
-              <div className="tnum" style={{ fontFamily: 'var(--font-serif)', fontSize: 20, fontWeight: 700, color: isDark ? '#FAF4EC' : '#2C1A11' }}>
+            <div className="profile-stats-divider" style={{ width: 1, background: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(92, 60, 46, 0.18)', alignSelf: 'stretch' }} />
+            <div style={{ flex: 1, textAlign: 'center', minWidth: 0 }}>
+              <div className="tnum" style={{ fontFamily: 'var(--font-serif)', fontSize: 20, fontWeight: 700, color: isDark ? '#FAF4EC' : '#24130A' }}>
                 {isBn ? toBengaliDigits(stats?.totalDaysActive ?? 0) : (stats?.totalDaysActive ?? 0)}
               </div>
-              <div style={{ fontFamily: 'Inter', fontSize: 10.5, fontWeight: 600, color: isDark ? '#D8C4B6' : '#8E674F', marginTop: 2 }}>
+              <div style={{ fontFamily: 'Inter', fontSize: 10.5, fontWeight: 600, color: isDark ? '#D8C4B6' : '#5C3A27', marginTop: 2 }}>
                 {isBn ? 'সক্রিয় দিন' : 'days active'}
               </div>
             </div>
-            <div style={{ width: 1, background: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(92, 60, 46, 0.15)', alignSelf: 'stretch' }} />
-            <div style={{ flex: 1, textAlign: 'center' }}>
-              <div className="tnum" style={{ fontFamily: 'var(--font-serif)', fontSize: 20, fontWeight: 700, color: isDark ? '#E8C49A' : '#C87428' }}>
+            <div className="profile-stats-divider" style={{ width: 1, background: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(92, 60, 46, 0.18)', alignSelf: 'stretch' }} />
+            <div style={{ flex: 1, textAlign: 'center', minWidth: 0 }}>
+              <div className="tnum" style={{ fontFamily: 'var(--font-serif)', fontSize: 20, fontWeight: 700, color: isDark ? '#E8C49A' : '#A85C16' }}>
                 {isBn ? toBengaliDigits(stats?.streakDays ?? 0) : (stats?.streakDays ?? 0)}
               </div>
-              <div style={{ fontFamily: 'Inter', fontSize: 10.5, fontWeight: 600, color: isDark ? '#D8C4B6' : '#8E674F', marginTop: 2 }}>
+              <div style={{ fontFamily: 'Inter', fontSize: 10.5, fontWeight: 600, color: isDark ? '#D8C4B6' : '#5C3A27', marginTop: 2 }}>
                 {isBn ? 'টানা ধারা (দিন)' : 'streak days'}
               </div>
             </div>
-            <div style={{ width: 1, background: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(92, 60, 46, 0.15)', alignSelf: 'stretch' }} />
-            <div style={{ flex: 1, textAlign: 'center' }}>
-              <div className="tnum" style={{ fontFamily: 'var(--font-serif)', fontSize: 20, fontWeight: 700, color: isDark ? '#D0AE92' : '#3D271D' }}>
+            <div className="profile-stats-divider" style={{ width: 1, background: isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(92, 60, 46, 0.18)', alignSelf: 'stretch' }} />
+            <div style={{ flex: 1, textAlign: 'center', minWidth: 0 }}>
+              <div className="tnum" style={{ fontFamily: 'var(--font-serif)', fontSize: 20, fontWeight: 700, color: isDark ? '#D0AE92' : '#24130A' }}>
                 {isBn ? toBengaliDigits(stats?.avgDailyKcal ?? 0) : (stats?.avgDailyKcal ?? 0)}
               </div>
-              <div style={{ fontFamily: 'Inter', fontSize: 10.5, fontWeight: 600, color: isDark ? '#D8C4B6' : '#8E674F', marginTop: 2 }}>
+              <div style={{ fontFamily: 'Inter', fontSize: 10.5, fontWeight: 600, color: isDark ? '#D8C4B6' : '#5C3A27', marginTop: 2 }}>
                 {isBn ? 'গড় ক্যালরি/দিন' : 'avg kcal/day'}
               </div>
             </div>

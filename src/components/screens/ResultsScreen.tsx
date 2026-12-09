@@ -999,7 +999,7 @@ export default function ResultsScreen({
               fontFamily: 'var(--font-serif)',
               fontSize: 24,
               fontWeight: 600,
-              color: '#2C1A11',
+              color: isDark ? '#FAF4EC' : '#FFF7EE',
               letterSpacing: '-0.015em',
               margin: 0,
             }}
@@ -1009,8 +1009,8 @@ export default function ResultsScreen({
           <p
             style={{
               fontFamily: 'Inter',
-              fontSize: 12,
-              color: '#684A37',
+              fontSize: 13,
+              color: isDark ? '#E8D6C8' : 'rgba(255, 242, 229, 0.92)',
               margin: '3px 0 0',
               fontWeight: 500,
             }}
@@ -1039,17 +1039,26 @@ export default function ResultsScreen({
             borderRadius: 999,
             background: editMode
               ? 'linear-gradient(145deg, #42291E 0%, #24140D 100%)'
-              : 'rgba(255, 250, 244, 0.72)',
-            border: editMode ? '1px solid rgba(255, 255, 255, 0.35)' : '1px solid rgba(255, 255, 255, 0.85)',
+              : isDark
+              ? 'rgba(255, 255, 255, 0.10)'
+              : 'rgba(255, 250, 244, 0.90)',
+            border: editMode
+              ? '1px solid rgba(255, 255, 255, 0.35)'
+              : isDark
+              ? '1px solid rgba(255, 255, 255, 0.18)'
+              : '1px solid rgba(255, 255, 255, 0.92)',
             boxShadow: editMode
               ? '0 4px 14px -2px rgba(36, 20, 13, 0.5)'
-              : 'inset 0 1px 1.5px rgba(255, 255, 255, 0.85)',
+              : isDark
+              ? '0 4px 12px rgba(0, 0, 0, 0.35)'
+              : 'inset 0 1px 1.5px rgba(255, 255, 255, 0.92)',
             fontFamily: 'Inter',
             fontSize: 11.5,
             fontWeight: 600,
-            color: editMode ? '#FFFFFF' : '#3D271D',
+            color: editMode ? '#FFFFFF' : (isDark ? '#FAF4EC' : '#24130A'),
             cursor: 'pointer',
-            minHeight: 32,
+            minHeight: 34,
+            flexShrink: 0,
           }}
         >
           <Edit3 size={12} /> {editMode ? (isBn ? 'সম্পন্ন' : 'Done') : (isBn ? 'সম্পাদনা' : 'Edit')}
@@ -1122,7 +1131,7 @@ export default function ResultsScreen({
               <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700, color: isDark ? '#F9F2E4' : '#24130A', fontFamily: 'var(--font-serif)', letterSpacing: '-0.015em' }}>
                 {isBn ? 'খাবার নিশ্চিতকরণ' : 'Confirm Your Meal'}
               </h3>
-              <p style={{ margin: '3px 0 0', fontSize: 12, color: '#684A37', fontFamily: 'Inter' }}>
+              <p style={{ margin: '3px 0 0', fontSize: 12, color: isDark ? 'rgba(249, 242, 228, 0.78)' : '#432617', fontFamily: 'Inter' }}>
                 {isBn
                   ? 'সব উপাদান যাচাই সম্পন্ন হয়েছে। পুষ্টি ও বিশ্লেষণ দেখতে নিশ্চিত করুন।'
                   : 'All food items verified. Confirm to analyze nutrients and log this meal.'}
@@ -1140,14 +1149,15 @@ export default function ResultsScreen({
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'space-between',
+                  gap: 8,
                   padding: '10px 14px',
                   borderRadius: 14,
-                  background: 'rgba(255, 250, 244, 0.72)',
-                  border: '1px solid rgba(255, 255, 255, 0.85)',
+                  background: isDark ? 'rgba(255, 255, 255, 0.06)' : 'rgba(255, 252, 248, 0.90)',
+                  border: isDark ? '1px solid rgba(255, 255, 255, 0.12)' : '1px solid rgba(255, 255, 255, 0.92)',
                   fontFamily: 'Inter',
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                   <div
                     style={{
                       width: 18,
@@ -1160,16 +1170,17 @@ export default function ResultsScreen({
                       justifyContent: 'center',
                       fontSize: 10,
                       fontWeight: 700,
+                      flexShrink: 0,
                     }}
                   >
                     ✓
                   </div>
-                  <span style={{ fontSize: 13.5, fontWeight: 600, color: '#2C1A11' }}>
+                  <span style={{ fontSize: 13.5, fontWeight: 600, color: isDark ? '#FAF4EC' : '#24130A', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {foodName(it.name, it.name_bn)}
                   </span>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <span style={{ fontSize: 12, fontWeight: 600, color: '#684A37' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: isDark ? '#D8C4B6' : '#432617' }}>
                     ~{isBn ? `${toBengaliDigits(it.grams)} গ্রাম` : `${it.grams}g`}
                   </span>
                   <span
@@ -1178,9 +1189,9 @@ export default function ResultsScreen({
                       fontWeight: 700,
                       padding: '2px 8px',
                       borderRadius: 999,
-                      background: 'rgba(34, 197, 94, 0.14)',
-                      border: '1px solid rgba(34, 197, 94, 0.3)',
-                      color: '#15803D',
+                      background: isDark ? 'rgba(34, 197, 94, 0.18)' : 'rgba(34, 197, 94, 0.14)',
+                      border: '1px solid rgba(34, 197, 94, 0.35)',
+                      color: isDark ? '#86EFAC' : '#15803D',
                     }}
                   >
                     {isBn ? toBengaliDigits(it.confidence) : it.confidence}%
@@ -1238,7 +1249,7 @@ export default function ResultsScreen({
           </div>
 
           {/* Confirmation CTA Buttons */}
-          <div style={{ display: 'flex', gap: 10 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
             <motion.button
               type="button"
               onClick={() => setStep(1)}
@@ -1246,8 +1257,9 @@ export default function ResultsScreen({
               whileTap={{ scale: 0.98 }}
               className="champagne-pill"
               style={{
-                flex: 1,
-                padding: '13px 14px',
+                flex: '1 1 130px',
+                minHeight: 44,
+                padding: '12px 14px',
                 borderRadius: 999,
                 color: isDark ? '#F9F2E4' : '#24130A',
                 fontFamily: 'Inter',
@@ -1271,8 +1283,9 @@ export default function ResultsScreen({
               whileHover={{ y: -1, scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
               style={{
-                flex: 2,
-                padding: '13px 18px',
+                flex: '2 1 200px',
+                minHeight: 44,
+                padding: '12px 18px',
                 borderRadius: 999,
                 background: 'linear-gradient(145deg, #1C4A2E 0%, #0D2E1C 100%)',
                 color: '#FAF4EC',
@@ -1323,11 +1336,12 @@ export default function ResultsScreen({
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
+              flexWrap: 'wrap',
               marginBottom: 12,
               gap: 8,
             }}
           >
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <SortMenu value={sortKey} onChange={setSortKey} />
           {diabeticMode && (
             <span
@@ -1389,26 +1403,26 @@ export default function ResultsScreen({
               alignItems: 'center',
               gap: 5,
               background: addedDetectedToGrocery
-                ? (isDark ? 'rgba(76, 175, 80, 0.22)' : 'rgba(46, 125, 50, 0.12)')
-                : (isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(255, 245, 235, 0.22)'),
+                ? (isDark ? 'rgba(76, 175, 80, 0.22)' : 'rgba(34, 197, 94, 0.24)')
+                : (isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(255, 245, 235, 0.22)'),
               border: addedDetectedToGrocery
-                ? (isDark ? '1px solid rgba(76, 175, 80, 0.50)' : '1px solid rgba(46, 125, 50, 0.38)')
-                : (isDark ? '1px solid rgba(255, 255, 255, 0.14)' : '1px solid rgba(255, 255, 255, 0.45)'),
-              borderRadius: 8,
-              padding: '4px 9px',
+                ? '1px solid rgba(134, 239, 172, 0.55)'
+                : (isDark ? '1px solid rgba(255, 255, 255, 0.16)' : '1px solid rgba(255, 255, 255, 0.45)'),
+              borderRadius: 999,
+              padding: '5px 10px',
               fontFamily: 'Inter',
-              fontSize: 11,
+              fontSize: 11.5,
               fontWeight: 600,
-              color: addedDetectedToGrocery ? (isDark ? '#81C784' : '#2E7D32') : (isDark ? '#FAF4EC' : '#FFF0E2'),
+              color: addedDetectedToGrocery ? '#BBF7D0' : '#FFF7EE',
               cursor: isAddingDetectedGrocery ? 'wait' : 'pointer',
-              minHeight: 28,
+              minHeight: 34,
               transition: 'all 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
-              boxShadow: addedDetectedToGrocery ? '0 2px 8px rgba(46, 125, 50, 0.18)' : 'none',
+              boxShadow: addedDetectedToGrocery ? '0 2px 8px rgba(34, 197, 94, 0.22)' : 'none',
             }}
           >
             {isAddingDetectedGrocery ? (
               <>
-                <Loader2 size={12} className="animate-spin" color={T.primary} />
+                <Loader2 size={12} className="animate-spin" color="currentColor" />
                 <span>{isBn ? 'যোগ হচ্ছে...' : 'Adding...'}</span>
               </>
             ) : addedDetectedToGrocery ? (
@@ -1422,7 +1436,7 @@ export default function ResultsScreen({
               </motion.span>
             ) : (
               <>
-                <ShoppingBag size={12} color={T.primary} />
+                <ShoppingBag size={12} color="currentColor" />
                 <span>{isBn ? 'বাজারে যোগ' : 'Add to Grocery'}</span>
               </>
             )}
@@ -1437,20 +1451,21 @@ export default function ResultsScreen({
           transition={{ type: 'spring', stiffness: 380, damping: 22 }}
           aria-label={isBn ? 'কাস্টম খাবার যোগ করুন' : 'Add custom item'}
           style={{
-            width: 32,
-            height: 32,
+            width: 36,
+            height: 36,
             borderRadius: '50%',
-            background: T.primary,
-            border: 'none',
+            background: isDark ? '#D0AE92' : 'rgba(255, 250, 244, 0.92)',
+            border: isDark ? '1px solid rgba(255,255,255,0.2)' : '1px solid rgba(255,255,255,0.95)',
             display: 'inline-flex',
             alignItems: 'center',
             justifyContent: 'center',
             cursor: 'pointer',
             padding: 0,
-            boxShadow: `0 4px 10px -3px ${T.primary}66`,
+            flexShrink: 0,
+            boxShadow: '0 4px 12px rgba(24, 12, 6, 0.32)',
           }}
         >
-          <Plus size={14} color="#FFFFFF" strokeWidth={2.5} />
+          <Plus size={16} color="#24130A" strokeWidth={2.6} />
         </motion.button>
       </div>
 
@@ -1617,10 +1632,11 @@ export default function ResultsScreen({
               style={{
                 background: 'none',
                 border: 'none',
-                padding: '6px',
-                color: '#8E674F',
+                padding: '8px',
+                minHeight: 40,
+                color: isDark ? '#E8D6C8' : '#FFF0E2',
                 fontFamily: 'Inter',
-                fontSize: 12,
+                fontSize: 12.5,
                 fontWeight: 600,
                 cursor: 'pointer',
                 textAlign: 'center',
