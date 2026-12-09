@@ -290,14 +290,14 @@ Suppose Nadia uploads a photo of a classic Bangladeshi lunch plate. The Vision C
 ## 5. Downstream Ecosystem Pipelines
 
 ### A. Hybrid RAG Pipeline (`app/services/rag_service.py` & `app/api/rag.py`)
-1. **4 Curated Collections:** `bd_recipes_and_hidden_ingredients`, `clinical_nutrition_guidelines`, `bd_market_and_seasonal_produce`, `packaged_food_facts_bd`.
-2. **Bilingual BN↔EN Query Expansion:** Maps Bengali queries (`ডায়াবেটিস`, `ভাত`, `রক্তচাপ`, `ইলিশ`, `কিডনি`) to English clinical terms and vice versa.
-3. **Hybrid Dense + BM25 Retrieval:** Runs **ChromaDB cosine vector search** + **Unicode/Bengali Okapi BM25 lexical search** in parallel.
-4. **Reciprocal Rank Fusion (RRF) + Profile Reranking:**
+1. **5 Curated Collections:** `bd_recipes_and_hidden_ingredients`, `clinical_nutrition_guidelines`, `bd_market_and_seasonal_produce`, `packaged_food_facts_bd`, and **`system_pipeline_and_methodology`** (10 zero-drift chunks generated dynamically from live `STANDARDS` & hydration constants in `app/services/targets.py`).
+2. **Bilingual Intent Router (`classify_query_intent`):** Scores English and Bengali signals to isolate `system_pipeline_and_methodology` from normal meal/diet coaching (zero noise leak into food advice) while prioritizing it (`1.35×`) whenever a user or judge asks how calories, BMR/TDEE, water, SHAP, or the 9-stage photo pipeline are calculated.
+3. **Bilingual BN↔EN Query Expansion:** Maps Bengali queries (`ডায়াবেটিস`, `ভাত`, `রক্তচাপ`, `ইলিশ`, `কিডনি`, `কিভাবে হিসাব`, `পানির পরিমাণ`, `সূত্র`, `পাইপলাইন`) to English clinical & methodology terms and vice versa.
+4. **Hybrid Dense + BM25 Retrieval + RRF + MMR Diversity:** Runs **ChromaDB cosine vector search** + **Unicode/Bengali Okapi BM25 lexical search** in parallel, fuses with Reciprocal Rank Fusion (RRF), applies `1.25×` clinical profile-tag boosting, and deduplicates candidates using **Maximal Marginal Relevance (MMR, λ = 0.78)**:
 
 $$\text{RRF}(d) = \frac{w_{\text{dense}}}{30 + \text{rank}_{\text{dense}}(d)} + \frac{w_{\text{bm25}}}{30 + \text{rank}_{\text{bm25}}(d)}$$
 
-   Documents matching the user's clinical tags (`diabetes_t2`, `hypertension`, `kidney`, `high_cholesterol`) receive a `1.25×` relevance boost. Results are cached in **Redis** (`nv:rag_query:*`) and auto-invalidated when admins ingest new documents via `POST /api/rag/ingest` (with recursive semantic chunking).
+   Results are cached in **Redis** (`nv:rag_query:*`), tracked with live retrieval telemetry (`queries_total`, `cache_hit_rate_pct`, `methodology_routed`, `avg_latency_ms` on `GET /api/rag/health`), and auto-invalidated when admins ingest new documents via `POST /api/rag/ingest`.
 
 ### B. Resilient Multi-Source Market Scraper (`app/services/price_scraper.py` & `app/api/market.py`)
 - Enforces a strict **3.0s monotonic deadline**, **per-domain circuit breaker** (opens for 45s after 2 consecutive failures), **SSRF host allowlist**, rotating browser User-Agents, outlier price sanity filter (`৳5–৳15,000`), and normalized `BDT/kg` pricing.
@@ -313,8 +313,8 @@ $$\text{RRF}(d) = \frac{w_{\text{dense}}}{30 + \text{rank}_{\text{dense}}(d)} + 
 
 ### D. Multi-Agent AI Coach (`app/services/coach_service.py`)
 - Two specialized personas: **Dr. Susmit** (Culinary & Clinical Nutrition Scientist with KaTeX math) and **Behavioral & Habit Coach** (CBT / Bangladeshi social eating habits).
-- Injects the user's **full live computed targets** (BMI, BMR, TDEE, daily & per-meal macros, hydration mL, budget, allergies, recent meals, pantry items) plus **Hybrid Multi-Collection RAG citations** into the system prompt.
-- **4-Tier Provider Cascade:** Gemini 2.0 Flash → OpenRouter auto-discovered active model cascade (Redis-cached 30 min) → Groq → Profile-grounded local synthesizer.
+- Injects the user's **full live computed targets** (`[ACTIVE USER DATABASE SNAPSHOT]`), exact intermediate step-by-step math (`[LIVE CALCULATION AUDIT TRAIL]` — activity factor, hydration formula breakdown, and safety-floor audit notes), and **Intent-Routed 5-Collection Hybrid RAG citations** (`retrieve_for_coach`) into the system prompt — so users or judges can directly ask the Coach *"How did you calculate my calories and water?"* or *"Walk me through the 9-stage photo pipeline"* and get exact KaTeX math grounded in live profile data (in English or Bengali).
+- **4-Tier Provider Cascade:** Gemini 2.0 Flash → OpenRouter auto-discovered active model cascade (Redis-cached 30 min) → Groq → Profile- & RAG-grounded local synthesizer (with full KaTeX calculation walkthroughs even offline).
 - **Privacy & Photo Isolation:** Meal photos uploaded in the Capture tab are **never** auto-injected into the Coach chat; the Coach only inspects photos explicitly attached inside the chat by the user.
 
 ---

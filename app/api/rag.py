@@ -54,7 +54,7 @@ def query_rag(request: RAGQueryRequest) -> RAGQueryResponse:
 
 @router.post("/query-multi", response_model=list[RAGChunk])
 def query_rag_multi(request: RAGMultiQueryRequest) -> list[RAGChunk]:
-    """Execute a cross-collection hybrid query across curated nutrition collections."""
+    """Execute a cross-collection hybrid query across curated nutrition & methodology collections."""
     service = get_rag_service()
     try:
         return service.query_multi(
@@ -62,6 +62,7 @@ def query_rag_multi(request: RAGMultiQueryRequest) -> list[RAGChunk]:
             collections=request.collections,
             top_k=request.top_k,
             profile_tags=request.profile_tags,
+            use_intent_routing=request.use_intent_routing,
         )
     except RAGServiceUnavailable as exc:
         raise HTTPException(
@@ -101,12 +102,17 @@ def ingest_rag_document(
 
 @router.get("/health")
 def rag_health() -> dict[str, object]:
-    """Report readiness and indexed seed-document counts for curated collections."""
+    """Report readiness, indexed document counts, and retrieval telemetry."""
     try:
-        counts = get_rag_service().health()
+        service = get_rag_service()
+        counts = service.health()
     except RAGServiceUnavailable as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="RAG knowledge base is temporarily unavailable.",
         ) from exc
-    return {"status": "ok", "collections": counts}
+    payload: dict[str, object] = {"status": "ok", "collections": counts}
+    telemetry_fn = getattr(service, "telemetry", None)
+    if callable(telemetry_fn):
+        payload["telemetry"] = telemetry_fn()
+    return payload

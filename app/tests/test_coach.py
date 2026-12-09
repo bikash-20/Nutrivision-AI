@@ -759,6 +759,102 @@ def test_edge_tts_persona_and_lang_voice_mapping(monkeypatch: pytest.MonkeyPatch
     assert mock_captured_voice == "bn-BD-PradeepNeural"
 
 
+def test_coach_methodology_rag_and_live_calculation_audit_trail(
+    monkeypatch: pytest.MonkeyPatch,
+    client: TestClient,
+) -> None:
+    """AI Coach must ground calculation & pipeline questions in 5th RAG collection + live user math."""
+    from app.services.coach_service import get_coach_service
+
+    service = get_coach_service()
+    # Force deterministic offline synthesis so test runs without external LLM API keys
+    monkeypatch.setattr(service, "_call_gemini", lambda *_a, **_k: None)
+    monkeypatch.setattr(service, "_call_openrouter", lambda *_a, **_k: None)
+    monkeypatch.setattr(service, "_call_groq", lambda *_a, **_k: None)
+
+    profile_18yo = UserProfile(
+        name="Nadia",
+        age=18,
+        sex="female",
+        height_cm=160.0,
+        weight_kg=40.0,
+        activity_level="moderate",
+        goal="gain",
+        target_rate_kg_per_week=0.25,
+        meals_per_day=3,
+        budget=400.0,
+    )
+
+    # 1. Verify system prompt carries exact live audit trail + retrieved methodology RAG
+    rag_ctx, rag_cits = service._retrieve_rag_context(
+        "How did you calculate my BMR, TDEE, and daily water target?",
+        profile_18yo,
+    )
+    assert "system_pipeline_and_methodology" in rag_ctx
+    assert any("NutriVision" in c for c in rag_cits)
+
+    sys_prompt = service._build_system_prompt(
+        agent_type="scientist",
+        user_profile=profile_18yo,
+        recent_meals=[],
+        rag_context=rag_ctx,
+        grocery_items=[],
+    )
+    assert "[LIVE CALCULATION AUDIT TRAIL]" in sys_prompt
+    assert "1149" in sys_prompt
+    assert "1781" in sys_prompt
+    assert "1750 mL" in sys_prompt
+
+    # 2. Live chat endpoint: English water & calorie calculation walkthrough
+    res_cal = client.post(
+        "/api/coach/chat",
+        json={
+            "message": "How did you calculate my daily calories and water?",
+            "agent_type": "scientist",
+            "lang": "en",
+            "user_profile": profile_18yo.model_dump(mode="json"),
+        },
+    )
+    assert res_cal.status_code == 200
+    body_cal = res_cal.json()
+    assert "1149" in body_cal["reply"]
+    assert "1781" in body_cal["reply"]
+    assert "1750" in body_cal["reply"]
+    assert "$$" in body_cal["reply"]
+    assert any("NutriVision" in c for c in body_cal["citations"])
+    assert any("pipeline" in p.lower() or "water" in p.lower() for p in body_cal["suggested_prompts"])
+
+    # 3. Live chat endpoint: Bengali hydration explanation
+    res_bn = client.post(
+        "/api/coach/chat",
+        json={
+            "message": "কিভাবে আমার দৈনিক পানির পরিমাণ হিসাব করলে?",
+            "agent_type": "scientist",
+            "lang": "bn",
+            "user_profile": profile_18yo.model_dump(mode="json"),
+        },
+    )
+    assert res_bn.status_code == 200
+    body_bn = res_bn.json()
+    assert "1750" in body_bn["reply"]
+    assert "1.8" in body_bn["reply"]
+
+    # 4. Live chat endpoint: 9-stage photo pipeline walkthrough
+    res_pipe = client.post(
+        "/api/coach/chat",
+        json={
+            "message": "Walk me through the 9-stage meal photo upload pipeline",
+            "agent_type": "scientist",
+            "lang": "en",
+            "user_profile": profile_18yo.model_dump(mode="json"),
+        },
+    )
+    assert res_pipe.status_code == 200
+    body_pipe = res_pipe.json()
+    assert "SHA-256" in body_pipe["reply"] or "9-Stage" in body_pipe["reply"]
+    assert "1750 mL" in body_pipe["reply"]
+
+
 
 
 

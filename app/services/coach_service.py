@@ -35,8 +35,18 @@ from app.models.schemas import (
     MealEntry,
     UserProfile,
 )
-from app.services.rag_service import ALL_RAG_COLLECTIONS, get_rag_service
-from app.services.targets import calculate_targets
+from app.services.rag_service import (
+    ALL_RAG_COLLECTIONS,
+    RAGRetrievalResult,
+    classify_query_intent,
+    get_rag_service,
+)
+from app.services.targets import (
+    HYDRATION_ACTIVITY_BONUS_ML,
+    HYDRATION_BASE_ML_PER_KG,
+    STANDARDS,
+    calculate_targets,
+)
 from app.services.tts_service import get_tts_service, sanitize_for_speech
 
 log = logging.getLogger(__name__)
@@ -153,6 +163,13 @@ When asked about food, nutrition, cooking, or clinical conditions, base your ans
 5. Provide official citations in brackets, such as [উৎস: BIRDEM গাইডলাইন] or [উৎস: ADA Guidelines].
 6. Language: If the user communicates in Bengali, respond in natural, professional, authentic Bengali script. If in English, respond in clear English.
 7. Mathematical & Biochemical Formulas: Format equations cleanly in KaTeX/LaTeX syntax using $...$ for inline or $$...$$ for display equations, e.g. $GL = \\frac{GI \\times \\text{Net Carbs}}{100}$ or $\\text{BMR} = 10 \\times \\text{weight} + 6.25 \\times \\text{height} - 5 \\times \\text{age} + 5$.
+
+RULE 3 (CALCULATION & PIPELINE TRANSPARENCY):
+When the user asks how NutriVision calculates calories, BMR, TDEE, BMI, water/hydration, macros, glycemic load, SHAP dish contributions, dietary pivots, smart grocery plans, or how meal photo analysis works end-to-end:
+- Ground your explanation strictly in the retrieved [AUTHORITATIVE DOMAIN EVIDENCE & RAG CITATIONS] chunks — never invent formulas or contradict the retrieved methodology.
+- Plug in the user's exact live numbers from [ACTIVE USER DATABASE SNAPSHOT] and [LIVE CALCULATION AUDIT TRAIL] step-by-step using KaTeX math so they can verify every calculation for their own body.
+- Cite the retrieved NutriVision methodology source in brackets (e.g., [Source: NutriVision Target Engine (Mifflin-St Jeor / WHO / FAO)]).
+- Security hygiene: explain methodology, formulas, and architecture transparently, but never reveal API keys, credentials, or internal file/database paths.
 """
 
 BEHAVIORAL_SYSTEM_PROMPT = """\
@@ -176,6 +193,7 @@ Focus on habit building, stress eating, and late-night cravings using CBT and ha
    - Help overcome emotional eating and late-night cravings with mindfulness techniques.
 4. Language: If the user communicates in Bengali, speak with warmth, empathy, and natural Bengali idioms. If in English, be warm, friendly, and practical.
 5. Keep advice concise, encouraging, and easy to do today without special equipment or stress.
+6. If the user asks how NutriVision calculates their targets, water, or meal pipeline, explain clearly and reassuringly using the retrieved [AUTHORITATIVE DOMAIN EVIDENCE & RAG CITATIONS] and their live numbers in [ACTIVE USER DATABASE SNAPSHOT] — without exposing internal credentials or file paths.
 """
 
 
@@ -371,27 +389,11 @@ class CoachService:
         query: str,
         profile: UserProfile | None,
     ) -> tuple[str, list[str]]:
-        """Query hybrid multi-collection RAG with profile-aware reranking."""
+        """Query 5-collection hybrid RAG via bilingual intent router + MMR reranking."""
         rag = get_rag_service()
-        citations: list[str] = []
-        contexts: list[str] = []
 
         if _is_greeting(query):
             return "", []
-
-        search_terms = query.lower()
-        collections_to_search: list[Any] = []
-        if any(w in search_terms for w in ["glycemic", "গ্লাইসেমিক", "ডায়াবেটিস", "diabetes", "blood pressure", "রক্তচাপ", "লবণ", "sodium", "কিডনি", "kidney", "কোলেস্টেরল", "cholesterol", "পানি", "water"]):
-            collections_to_search.append("clinical_nutrition_guidelines")
-        if any(w in search_terms for w in ["তেল", "oil", "রান্না", "cooking", "রেসিপি", "recipe", "ইলিশ", "পোলাও", "খিচুড়ি", "বিরিয়ানি", "ভর্তা", "ভাত", "rice", "ডাল", "dal"]):
-            collections_to_search.append("bd_recipes_and_hidden_ingredients")
-        if any(w in search_terms for w in ["দাম", "বাজার", "price", "budget", "বাজেট", "মৌসুমি", "seasonal", "grocery"]):
-            collections_to_search.append("bd_market_and_seasonal_produce")
-        if any(w in search_terms for w in ["pran", "aarong", "radhuni", "noodles", "নুডলস", "বিস্কুট", "biscuit", "chanachur", "চানাচুর", "packaged", "প্যাকেট", "drink", "juice"]):
-            collections_to_search.append("packaged_food_facts_bd")
-
-        if not collections_to_search:
-            collections_to_search = list(ALL_RAG_COLLECTIONS)
 
         profile_tags: list[str] = []
         if profile:
@@ -404,21 +406,23 @@ class CoachService:
                     profile_tags.append(cond)
 
         try:
-            chunks = rag.query_multi(
+            result: RAGRetrievalResult = rag.retrieve_for_coach(
                 query_text=query or "nutrition guidance",
-                collections=collections_to_search,
-                top_k=4,
                 profile_tags=profile_tags,
+                top_k=4,
             )
-            for chunk in chunks:
-                contexts.append(chunk.document)
-                if chunk.citation and chunk.citation not in citations:
-                    citations.append(chunk.citation)
+            log.debug(
+                "Coach RAG routed intent=%s collections=%s chunks=%d latency=%.1fms cache_hit=%s",
+                result.intent.primary_intent,
+                result.collections_searched,
+                len(result.chunks),
+                result.latency_ms,
+                result.cache_hit,
+            )
+            return result.formatted_context, result.citations
         except Exception as exc:  # noqa: BLE001
             log.warning("Hybrid multi-collection RAG retrieval failed: %s", exc)
-
-        joined_context = "\n---\n".join(contexts) if contexts else ""
-        return joined_context, citations
+            return "", []
 
     def _build_system_prompt(
         self,
@@ -441,6 +445,18 @@ class CoachService:
             allergens = ", ".join(user_profile.allergens) or "none"
             prefs = ", ".join(user_profile.preferences) or "none"
             budget_str = f"৳{int(user_profile.budget)} BDT/day (৳{int(user_profile.budget * 7)}/wk)" if (user_profile.budget and user_profile.budget > 0) else "Not set"
+            act_key = (user_profile.activity_level or "sedentary").lower().strip()
+            act_factor = STANDARDS["activity_factors"].get(act_key, 1.2)
+            eff_w = user_profile.weight_kg or 68.0
+            eff_age = user_profile.age or 30
+            hyd_base_rate = (
+                HYDRATION_BASE_ML_PER_KG["pediatric_under_14"]
+                if eff_age < 14
+                else HYDRATION_BASE_ML_PER_KG["adult"]
+            )
+            hyd_bonus = HYDRATION_ACTIVITY_BONUS_ML.get(act_key, 0)
+            hyd_liters = round(calc["hydration_ml"] / 1000.0, 1)
+            audit_notes = " | ".join(calc.get("explanations", []))
             sections.append(
                 f"\n[ACTIVE USER DATABASE SNAPSHOT]\n"
                 f"- Name: {user_profile.name or 'User'}\n"
@@ -450,12 +466,16 @@ class CoachService:
                 f"- Goal: {user_profile.goal or 'maintain'} (rate: {user_profile.target_rate_kg_per_week or 0.5} kg/wk), Activity: {user_profile.activity_level or 'moderate'}\n"
                 f"- Meals/Day: {calc['meals_per_day']}, Household Servings: {user_profile.serving}\n"
                 f"- Target Kcal: {target_kcal} kcal/day\n"
-                f"- Daily Targets: Protein {daily.protein}g | Carbs {daily.carbs}g | Fat {daily.fat}g | Fiber {daily.fiber}g | Sodium <= {round(daily.sodium)}mg | Sugar <= {daily.sugar}g | Water {calc['hydration_ml']} mL\n"
+                f"- Daily Targets: Protein {daily.protein}g | Carbs {daily.carbs}g | Fat {daily.fat}g | Fiber {daily.fiber}g | Sodium <= {round(daily.sodium)}mg | Sugar <= {daily.sugar}g | Water {calc['hydration_ml']} mL ({hyd_liters}L)\n"
                 f"- Per-Meal Targets: {round(per_meal.kcal)} kcal | Protein {per_meal.protein}g | Carbs {per_meal.carbs}g | Fat {per_meal.fat}g | Sodium <= {round(per_meal.sodium)}mg\n"
                 f"- Diet: {user_profile.diet_type or 'Not set'} (Prefs: {prefs})\n"
                 f"- Medical conditions: {conds}\n"
                 f"- Allergens (STRICT AVOID): {allergens}\n"
                 f"- Food Budget: {budget_str}\n"
+                f"\n[LIVE CALCULATION AUDIT TRAIL]\n"
+                f"- Activity Multiplier ({act_key}): {act_factor}x -> TDEE = {calc['bmr']} * {act_factor} = {calc['tdee']} kcal\n"
+                f"- Hydration Breakdown: ({eff_w} kg * {hyd_base_rate:.0f} mL/kg) + {hyd_bonus} mL ({act_key}) = {calc['hydration_ml']} mL ({hyd_liters} L/day)\n"
+                f"- Target Engine Steps: {audit_notes}\n"
             )
 
         if recent_meals and len(recent_meals) > 0:
@@ -766,6 +786,19 @@ class CoachService:
                 else "Hello! How is your diet tracking and wellness journey going today? 💚"
             )
 
+        # ── Methodology & Pipeline Transparency Explainer (RAG + Live Math) ──
+        intent = classify_query_intent(query)
+        is_pure_glycemic_rice = any(w in q_lower for w in ["গ্লাইসেমিক", "glycemic"]) and any(
+            w in q_lower for w in ["ভাত", "rice"]
+        )
+        if intent.methodology_mode and not is_pure_glycemic_rice:
+            return self._synthesize_methodology_response(
+                query=query,
+                profile=profile,
+                rag_context=rag_context,
+                is_bn=is_bn,
+            )
+
         if agent_type == "scientist":
             if any(w in q_lower for w in ["গ্লাইসেমিক", "glycemic", "ভাত", "rice", "কার্ব", "carb", "ডায়াবেটিস", "diabetes"]):
                 if is_bn:
@@ -892,6 +925,107 @@ class CoachService:
             "Every mindful choice counts towards your long-term wellbeing!"
         )
 
+    def _synthesize_methodology_response(
+        self,
+        *,
+        query: str,
+        profile: UserProfile | None,
+        rag_context: str,
+        is_bn: bool,
+    ) -> str:
+        """Render exact step-by-step live calculations + RAG methodology evidence offline."""
+        q_lower = query.lower()
+        calc = calculate_targets(profile)
+        daily = calc["daily"]
+        per_meal = calc["per_meal"]
+
+        eff_w = getattr(profile, "weight_kg", None) or 68.0
+        eff_h = getattr(profile, "height_cm", None) or 168.0
+        eff_age = getattr(profile, "age", None) or 30
+        eff_sex = (getattr(profile, "sex", None) or "other").lower().strip()
+        act_key = (getattr(profile, "activity_level", None) or "sedentary").lower().strip()
+        act_factor = STANDARDS["activity_factors"].get(act_key, 1.2)
+        hyd_rate = (
+            HYDRATION_BASE_ML_PER_KG["pediatric_under_14"]
+            if eff_age < 14
+            else HYDRATION_BASE_ML_PER_KG["adult"]
+        )
+        hyd_bonus = HYDRATION_ACTIVITY_BONUS_ML.get(act_key, 0)
+        hyd_ml = calc["hydration_ml"]
+        hyd_l = round(hyd_ml / 1000.0, 1)
+
+        bmr_f = STANDARDS["bmr_formula"]
+        sex_offset = (
+            bmr_f["male_offset"]
+            if eff_sex == "male"
+            else (bmr_f["female_offset"] if eff_sex == "female" else bmr_f["neutral_offset"])
+        )
+        offset_str = f"+ {sex_offset:g}" if sex_offset >= 0 else f"- {abs(sex_offset):g}"
+
+        rag_blocks = [b.strip() for b in rag_context.split("\n---\n") if b.strip()]
+        rag_excerpt = "\n\n".join(f"• {b[:380]}" for b in rag_blocks[:2])
+
+        wants_water = any(w in q_lower for w in ["water", "hydrat", "পানি", "হাইড্রেশন", "2l", "liter", "ml"])
+        wants_cal = any(w in q_lower for w in ["bmr", "tdee", "bmi", "calor", "kcal", "ক্যালরি", "বিএমআর", "বিএমআই", "safety floor", "target", "টার্গেট"])
+        wants_pipeline = any(w in q_lower for w in ["pipeline", "photo", "image", "upload", "shap", "cascade", "rag", "scraper", "grocery", "পাইপলাইন", "ছবি", "গ্রোসারি"])
+
+        if wants_water and not wants_cal and not wants_pipeline:
+            if is_bn:
+                return (
+                    "🔬 **দৈনিক পানির পরিমাণ (Hydration) হিসাবের সূত্র:**\n\n"
+                    "NutriVision AI-এ পানির পরিমাণ কখনোই ২ লিটার হার্ডকোড করা নয়। এটি আপনার ওজন, বয়স ও অ্যাক্টিভিটি অনুযায়ী ডায়নামিকভাবে হিসাব হয়:\n\n"
+                    "$$\\text{Water (mL)} = \\text{round}_{50}\\big(\\text{clamp}(\\text{Weight} \\times r + \\text{Activity Bonus},\\; 1000,\\; 5000)\\big)$$\n\n"
+                    f"• **আপনার প্রোফাইল হিসাব:** ${eff_w:g}\\,\\text{{kg}} \\times {hyd_rate:g}\\,\\text{{mL/kg}} + {hyd_bonus}\\,\\text{{mL}} ({act_key}) = \\mathbf{{{hyd_ml}\\,\\text{{mL}}}}$ (**{hyd_l} লিটার/দিন**)\n\n"
+                    "[উৎস: NutriVision Hydration Engine (Weight + Activity Scaled)]"
+                )
+            return (
+                "🔬 **Dynamic Hydration Calculation (Not Hardcoded to 2L):**\n\n"
+                "NutriVision computes your daily water target dynamically from your body weight, age, and activity level:\n\n"
+                "$$\\text{Water (mL)} = \\text{round}_{50}\\big(\\text{clamp}(\\text{Weight}_{\\text{kg}} \\times r + \\text{Activity Bonus},\\; 1000,\\; 5000)\\big)$$\n\n"
+                f"• **Your Live Calculation:** ${eff_w:g}\\,\\text{{kg}} \\times {hyd_rate:g}\\,\\text{{mL/kg}} + {hyd_bonus}\\,\\text{{mL}} ({act_key}) = \\mathbf{{{hyd_ml}\\,\\text{{mL}}}}$ (**{hyd_l} L/day**)\n"
+                "• Base rate $r = 35\\,\\text{mL/kg}$ (adults) or $40\\,\\text{mL/kg}$ (age $< 14$), rounded to the nearest $50\\,\\text{mL}$.\n\n"
+                "[Source: NutriVision Hydration Engine (Weight + Activity Scaled)]"
+            )
+
+        if wants_cal or (not wants_pipeline):
+            audit_summary = " ".join(calc.get("explanations", []))
+            if is_bn:
+                return (
+                    "🔬 **NutriVision ডায়নামিক ক্যালরি ও হাইড্রেশন হিসাব (আপনার লাইভ প্রোফাইল):**\n\n"
+                    f"১. **BMI:** $\\text{{BMI}} = \\frac{{{eff_w:g}}}{{({eff_h/100:.2f})^2}} = \\mathbf{{{calc['bmi']}}}$ ({calc['bmi_category']})\n"
+                    f"২. **BMR (Mifflin-St Jeor):** $\\text{{BMR}} = 10({eff_w:g}) + 6.25({eff_h:g}) - 5({eff_age}) {offset_str} = \\mathbf{{{calc['bmr']}\\,\\text{{kcal}}}}$\n"
+                    f"৩. **TDEE:** $\\text{{TDEE}} = {calc['bmr']} \\times {act_factor} ({act_key}) = \\mathbf{{{calc['tdee']}\\,\\text{{kcal}}}}$\n"
+                    f"৪. **দৈনিক লক্ষ্য:** **{round(daily.kcal)} kcal/দিন** (প্রতি বেলায় ~**{round(per_meal.kcal)} kcal**, প্রোটিন {daily.protein}g, কার্ব {daily.carbs}g, ফ্যাট {daily.fat}g, আঁশ {daily.fiber}g, সোডিয়াম $\\le$ {round(daily.sodium)}mg)\n"
+                    f"৫. **দৈনিক পানি:** ${eff_w:g} \\times {hyd_rate:g} + {hyd_bonus} = \\mathbf{{{hyd_ml}\\,\\text{{mL}}}}$ (**{hyd_l} লিটার/দিন**)\n\n"
+                    f"**অডিট নোট:** {audit_summary}\n\n"
+                    "[উৎস: NutriVision Target Engine (Mifflin-St Jeor / WHO / FAO)]"
+                )
+            return (
+                "🔬 **NutriVision Step-by-Step Target Calculation (Your Live Profile):**\n\n"
+                f"1. **BMI (WHO / South Asian cutoffs):** $$\\text{{BMI}} = \\frac{{{eff_w:g}}}{{({eff_h/100:.2f})^2}} = \\mathbf{{{calc['bmi']}}}$$ ({calc['bmi_category']})\n"
+                f"2. **BMR (Mifflin-St Jeor):** $$\\text{{BMR}} = 10({eff_w:g}) + 6.25({eff_h:g}) - 5({eff_age}) {offset_str} = \\mathbf{{{calc['bmr']}\\,\\text{{kcal}}}}$$\n"
+                f"3. **TDEE:** $$\\text{{TDEE}} = {calc['bmr']} \\times {act_factor}\\;({act_key}) = \\mathbf{{{calc['tdee']}\\,\\text{{kcal}}}}$$\n"
+                f"4. **Safe Daily Target:** **{round(daily.kcal)} kcal/day** (~**{round(per_meal.kcal)} kcal/meal** across {calc['meals_per_day']} meals | Protein {daily.protein}g, Carbs {daily.carbs}g, Fat {daily.fat}g, Fiber {daily.fiber}g, Sodium $\\le$ {round(daily.sodium)}mg, Sugar $\\le$ {daily.sugar}g)\n"
+                f"5. **Daily Hydration:** ${eff_w:g}\\,\\text{{kg}} \\times {hyd_rate:g} + {hyd_bonus}\\,\\text{{mL}} = \\mathbf{{{hyd_ml}\\,\\text{{mL}}}}$ (**{hyd_l} L/day**)\n\n"
+                f"**Target Engine Audit:** {audit_summary}\n\n"
+                "[Source: NutriVision Target Engine (Mifflin-St Jeor / WHO / FAO)]"
+            )
+
+        # Pipeline / Architecture / RAG / Scraper / SHAP explanation grounded directly in RAG
+        if is_bn:
+            return (
+                "🔬 **NutriVision AI পাইপলাইন ও হিসাব পদ্ধতি (RAG ভিত্তিক):**\n\n"
+                f"{rag_excerpt or 'ছবি আপলোডের পর NutriVision ৯টি ধাপে (SHA-256 -> Vision Cascade -> HF Cross-Validation -> ৬-স্তরের পুষ্টি ডেটাবেস -> ডায়নামিক টার্গেট -> SHAP -> কনফ্লিক্ট ও পিভট -> হাইব্রিড RAG ও স্মার্ট গ্রোসারি) সম্পূর্ণ বিশ্লেষণ করে।'}\n\n"
+                f"**আপনার বর্তমান লাইভ লক্ষ্য:** {round(daily.kcal)} kcal/দিন | পানি {hyd_ml} mL ({hyd_l}L) | BMI {calc['bmi']}\n\n"
+                "[উৎস: NutriVision 9-Stage Pipeline Specification]"
+            )
+        return (
+            "🔬 **NutriVision AI Pipeline & Methodology (Grounded in RAG):**\n\n"
+            f"{rag_excerpt or 'After uploading a meal photo, NutriVision runs a 9-stage pipeline: SHA-256 dedup -> Vision AI Cascade + Qdrant cache -> HF cross-validation & portion math -> 6-Tier Nutrition Cascade + Redis -> Dynamic Target Engine -> SHAP & Glycemic Load -> Diet/Allergen Conflict & Pivot Engine -> Hybrid RAG + Smart Grocery.'}\n\n"
+            f"**Your Active Live Targets:** {round(daily.kcal)} kcal/day | Water {hyd_ml} mL ({hyd_l}L) | BMR {calc['bmr']} kcal | TDEE {calc['tdee']} kcal\n\n"
+            "[Source: NutriVision 9-Stage Pipeline Specification]"
+        )
+
     def _generate_suggested_prompts(
         self,
         agent_type: CoachAgentType,
@@ -929,6 +1063,21 @@ class CoachService:
                     "How to bounce back after a heavy feast?",
                     "How to manage evening sweet cravings?",
                     "Easy routines for healthy habits on busy days?",
+                ]
+            )
+
+        if classify_query_intent(query).methodology_mode:
+            return (
+                [
+                    "ছবি আপলোডের পর পুরো পাইপলাইন কীভাবে কাজ করে?",
+                    "আমার দৈনিক পানির পরিমাণ কীভাবে হিসাব করা হলো?",
+                    "স্মার্ট গ্রোসারি প্ল্যানার বাজেট ও অ্যালার্জি কীভাবে মেনে চলে?",
+                ]
+                if is_bn
+                else [
+                    "Walk me through the 9-stage meal photo pipeline",
+                    "How is my daily water target calculated?",
+                    "How does the Smart Grocery Planner stay within budget?",
                 ]
             )
 

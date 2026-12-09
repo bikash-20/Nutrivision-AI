@@ -1,20 +1,25 @@
 """Hybrid Multi-Collection RAG Service for NutriVision AI.
 
-Manages 4 distinct domain collections:
+Manages 5 distinct curated collections:
   1. `bd_recipes_and_hidden_ingredients`
   2. `clinical_nutrition_guidelines`
   3. `bd_market_and_seasonal_produce`
   4. `packaged_food_facts_bd`
+  5. `system_pipeline_and_methodology` (zero-drift synced from live clinical constants)
 
 Architecture (Production-Grade Hybrid Retrieval):
-  - Bilingual (Bengali ↔ English) domain query expansion so Bengali queries
-    match English clinical guidelines and vice versa.
+  - Bilingual (Bengali ↔ English) domain + methodology query expansion so Bengali
+    queries match English clinical guidelines/formulas and vice versa.
+  - Weighted bilingual intent router (`classify_query_intent`) that isolates
+    pipeline/methodology queries from normal food coaching (zero noise leak).
   - Dense semantic retrieval via ChromaDB cosine HNSW index.
   - Sparse BM25 lexical index (Unicode/Bengali-aware tokenizer) for exact
-    dish names, acronyms (BIRDEM, KDOQI, ADA, eGFR, GI/GL), and brand names.
-  - Reciprocal Rank Fusion (RRF) + profile-aware clinical tag reranking.
+    dish names, acronyms (BIRDEM, KDOQI, ADA, eGFR, GI/GL, BMR/TDEE/SHAP), and formulas.
+  - Reciprocal Rank Fusion (RRF) + profile-aware clinical tag reranking +
+    Maximal Marginal Relevance (MMR) diversity deduplication.
   - Recursive semantic chunker + runtime ingestion API with cache invalidation.
-  - Multi-collection retrieval (`query_multi`) for the AI Coach.
+  - Multi-collection retrieval (`query_multi`) & structured Coach retrieval
+    (`retrieve_for_coach`) with live latency & cache telemetry.
   - Redis query caching (`nv:rag_query:*`) with automatic LRU fallback.
 """
 
@@ -27,6 +32,7 @@ import math
 import os
 import re
 import threading
+import time
 from collections import Counter
 from pathlib import Path
 from typing import Any, Literal
@@ -35,6 +41,12 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.cache.redis_cache import get_redis_cache
 from app.config.settings import settings
+from app.services.targets import (
+    HYDRATION_ACTIVITY_BONUS_ML,
+    HYDRATION_BASE_ML_PER_KG,
+    HYDRATION_BOUNDS_ML,
+    STANDARDS,
+)
 
 log = logging.getLogger(__name__)
 
@@ -44,13 +56,22 @@ RAGCollectionName = Literal[
     "clinical_nutrition_guidelines",
     "bd_market_and_seasonal_produce",
     "packaged_food_facts_bd",
+    "system_pipeline_and_methodology",
 ]
+
+DOMAIN_RAG_COLLECTIONS: tuple[RAGCollectionName, ...] = (
+    "bd_recipes_and_hidden_ingredients",
+    "clinical_nutrition_guidelines",
+    "bd_market_and_seasonal_produce",
+    "packaged_food_facts_bd",
+)
 
 ALL_RAG_COLLECTIONS: tuple[RAGCollectionName, ...] = (
     "bd_recipes_and_hidden_ingredients",
     "clinical_nutrition_guidelines",
     "bd_market_and_seasonal_produce",
     "packaged_food_facts_bd",
+    "system_pipeline_and_methodology",
 )
 
 
@@ -97,6 +118,7 @@ class RAGMultiQueryRequest(BaseModel):
     collections: list[RAGCollectionName] | None = None
     top_k: int = Field(default=4, ge=1, le=10)
     profile_tags: list[str] | None = None
+    use_intent_routing: bool = False
 
     @field_validator("query")
     @classmethod
@@ -107,6 +129,27 @@ class RAGMultiQueryRequest(BaseModel):
         if len(normalized) > 1000:
             raise ValueError("Query must be at most 1000 characters.")
         return normalized
+
+
+class QueryIntent(BaseModel):
+    primary_intent: Literal["methodology", "clinical", "recipe", "market", "packaged", "general"]
+    collections: list[RAGCollectionName]
+    collection_weights: dict[str, float] = Field(default_factory=dict)
+    methodology_mode: bool = False
+    matched_signals: list[str] = Field(default_factory=list)
+    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+
+
+class RAGRetrievalResult(BaseModel):
+    query: str
+    expanded_query: str
+    intent: QueryIntent
+    collections_searched: list[RAGCollectionName]
+    chunks: list[RAGChunk]
+    formatted_context: str
+    citations: list[str]
+    latency_ms: float
+    cache_hit: bool = False
 
 
 class RAGIngestRequest(BaseModel):
@@ -178,6 +221,38 @@ _BILINGUAL_SYNONYMS: dict[str, str] = {
     "rice": "miniket brown rice lal chal glycemic birdem",
     "winter": "seasonal cauliflower phulkopi cabbage spinach palong",
     "summer": "seasonal potol okra korola lau",
+    # Methodology, pipeline & calculation triggers (BN <-> EN)
+    "কিভাবে": "how calculate formula pipeline methodology",
+    "কীভাবে": "how calculate formula pipeline methodology",
+    "হিসাব": "calculate formula bmr tdee bmi hydration target",
+    "সূত্র": "formula equation mifflin-st jeor glycemic load hydration",
+    "পাইপলাইন": "pipeline stages image upload vision cascade nutrition resolver",
+    "বিএমআর": "bmr mifflin-st jeor basal metabolic rate",
+    "বিএমআই": "bmi body mass index south asian cutoff",
+    "হাইড্রেশন": "hydration water ml kg activity bonus",
+    "টার্গেট": "target daily calorie macro per-meal safety floor",
+    "ক্যাশ": "cache redis lru ttl qdrant vector",
+    "রেডিস": "redis cache lru ttl performance",
+    "স্ক্র্যাপার": "scraper live market price chaldal shwapno meena circuit breaker",
+    "গ্রোসারি": "grocery smart planner budget servings allergen",
+    "ছবি": "photo image upload vision cascade portion gram",
+    "bmr": "mifflin-st jeor basal metabolic rate tdee calorie",
+    "tdee": "activity multiplier bmr daily calorie goal deficit surplus",
+    "bmi": "body mass index underweight overweight south asian",
+    "hydration": "water ml per kg activity bonus clamp 50ml",
+    "water": "hydration ml per kg activity bonus daily fluid",
+    "shap": "explainability contribution share percent glycemic load",
+    "pipeline": "stages image upload vision cascade nutrition resolver shap pivot",
+    "formula": "calculate equation mifflin-st jeor hydration glycemic load",
+    "calculate": "formula equation bmr tdee hydration target macro",
+    "calculated": "formula equation bmr tdee hydration target macro",
+    "safety floor": "minimum calorie 1200 1500 pediatric deficit clamp",
+    "cascade": "vision gemini openai qwen nutrition 6-tier sqlite usda openfoodfacts",
+    "pivot": "dietary swap portion scaled glycemic load allergen safe",
+    "scraper": "live market price chaldal shwapno meena circuit breaker redis",
+    "grocery": "smart grocery planner budget servings allergen diet filter",
+    "redis": "cache lru ttl latency nutrition rag market price",
+    "rag": "hybrid bm25 vector chromadb rrf mmr intent routing collections",
 }
 
 
@@ -772,8 +847,462 @@ COLLECTION_SEEDS: dict[str, list[dict[str, Any]]] = {
 }
 
 
+def build_methodology_seed_docs() -> list[dict[str, Any]]:
+    """Build zero-drift pipeline & calculation seed chunks directly from live STANDARDS constants.
+
+    Whenever clinical constants in `app/data/nutrition_standards.json` or `app/services/targets.py`
+    change, these RAG chunks automatically reflect the exact live formulas without drift.
+    """
+    bmr = STANDARDS["bmr_formula"]
+    act = STANDARDS["activity_factors"]
+    floors = STANDARDS["calorie_safety_floors"]
+    fiber = STANDARDS["fiber_standards"]
+    sodium = STANDARDS["sodium_limits_mg"]
+    sugar = STANDARDS["sugar_limits"]
+    macros = STANDARDS["macro_distributions"]
+    ckd_prot = STANDARDS.get("kidney_protein_limit_g_per_kg", 0.8)
+
+    hyd_adult = HYDRATION_BASE_ML_PER_KG["adult"]
+    hyd_ped = HYDRATION_BASE_ML_PER_KG["pediatric_under_14"]
+    hyd_min, hyd_max = HYDRATION_BOUNDS_ML
+
+    return [
+        {
+            "id": "method-e2e-image-pipeline",
+            "document": (
+                "NutriVision AI 9-Stage End-to-End Meal Photo Pipeline (ছবি আপলোড পাইপলাইন): "
+                "When a user uploads a meal photo, it executes 9 deterministic & AI stages: "
+                "(1) Capture & Guardrails: client downscales image to max 1024px JPEG, backend computes SHA-256 hash "
+                "for instant deduplication and checks upload quota. "
+                "(2) Vision AI Cascade & Vector Cache: checks Qdrant perceptual/vector cache first; on miss, runs "
+                "multimodal food detection cascade (Gemini Vision -> OpenAI Vision -> Qwen/OpenRouter -> Ollama). "
+                "(3) Hugging Face Cross-Validation & Density Portion Math: validates detected dish labels and converts "
+                "visual cues + food density into realistic gram weights. "
+                "(4) 6-Tier Nutrition Resolution Cascade + Redis cache (`nv:nutr:*`) resolves exact kcal, protein, carbs, "
+                "fat, fiber, sodium, sugar, and GI per 100g scaled by `grams / 100`. "
+                "(5) Dynamic Target Engine computes personalized BMI, BMR, TDEE, safety-clamped daily & per-meal targets, "
+                "and hydration from the user's profile. "
+                "(6) SHAP-Style Explainability computes each dish's percentage contribution to total calories, carbs, protein, "
+                "fat, sodium, and Glycemic Load. "
+                "(7) Diet & Allergen Conflict Engine flags Halal, Vegan, Vegetarian, Keto, Pescatarian, and allergen risks. "
+                "(8) Dynamic Dietary Pivot Engine generates gram-scaled swaps with exact macro/GL/BDT deltas. "
+                "(9) Hybrid RAG, Live BD Market Price Scraper, Smart Grocery Planner, and Multi-Agent AI Coach close the loop."
+            ),
+            "metadata": {
+                "domain": "methodology",
+                "topic": "e2e_pipeline",
+                "stage": "stage_1_to_9",
+                "clinical_tag": "methodology_pipeline",
+                "citation": "NutriVision 9-Stage Pipeline Specification",
+            },
+        },
+        {
+            "id": "method-vision-and-portion-estimation",
+            "document": (
+                "Vision Detection, Cross-Validation & Portion Weight Estimation (খাবার শনাক্তকরণ ও গ্রাম হিসাব): "
+                "NutriVision never relies on a single unverified LLM guess. After SHA-256 deduplication and Qdrant "
+                "similarity lookup, the primary Vision model returns dish names, estimated gram weights, bounding regions, "
+                "and confidence scores. A Hugging Face food-classification model cross-validates visual labels to blend "
+                "confidence and catch hallucinations. Portion grams are calibrated using culinary density priors (e.g., "
+                "cooked white rice ~150-250g/plate, dal bowl ~120-180g, curry piece ~120-160g) and safe min/max bounds, "
+                "and users can adjust exact grams on the Results screen with live recalculation."
+            ),
+            "metadata": {
+                "domain": "methodology",
+                "topic": "vision_portion",
+                "stage": "stage_2_and_3",
+                "clinical_tag": "methodology_vision",
+                "citation": "NutriVision Vision Cascade & Portion Engine",
+            },
+        },
+        {
+            "id": "method-nutrition-6-tier-cascade",
+            "document": (
+                "6-Tier Deterministic Nutrition Resolution Cascade & Redis Caching (পুষ্টিমান নির্ণয়): "
+                "To prevent LLM calorie hallucinations, NutriVision resolves every detected food through a strict "
+                "6-tier authoritative cascade: "
+                "Tier 1: Local curated SQLite/PostgreSQL Bangladeshi food table; "
+                "Tier 2: INFS Food Composition Table for Bangladesh (FCTB) & USDA FoodData Central; "
+                "Tier 3: Open Food Facts barcode/packaged database; "
+                "Tier 4: Nutritionix commercial API; "
+                "Tier 5: Structured LLM nutritional fallback (flagged with lower provenance); "
+                "Tier 6: Safe zero-crash fallback. "
+                "For every item, nutrients are scaled linearly by detected weight: "
+                "Item_Nutrient = (Per_100g_Value * Grams) / 100. "
+                "Resolved entries are cached in Redis (L2) with automatic in-memory LRU (L1) fallback for millisecond repeat lookups."
+            ),
+            "metadata": {
+                "domain": "methodology",
+                "topic": "nutrition_cascade",
+                "stage": "stage_4",
+                "clinical_tag": "methodology_nutrition",
+                "citation": "NutriVision 6-Tier Nutrition Cascade (FCTB / USDA / OFF)",
+            },
+        },
+        {
+            "id": "method-bmi-bmr-tdee-safety-floor",
+            "document": (
+                "Dynamic BMI, BMR, TDEE & Daily Calorie Target Calculation (ক্যালরি, BMR, TDEE ও সেফটি ফ্লোর সূত্র): "
+                "Nothing is hardcoded — every calorie target is calculated dynamically from the user's profile: "
+                "1) BMI = weight_kg / (height_m)^2, using WHO / South Asian risk cutoffs: "
+                "< 18.5 Underweight, 18.5-22.9 Normal, 23.0-24.9 Overweight Risk, 25.0-29.9 Overweight, >= 30.0 Obese. "
+                f"2) BMR (Mifflin-St Jeor, 1990): BMR = ({bmr['weight_mult']} * weight_kg) + ({bmr['height_mult']} * height_cm) "
+                f"- ({bmr['age_mult']} * age) + offset, where offset = +{bmr['male_offset']} (male), "
+                f"{bmr['female_offset']} (female), or {bmr['neutral_offset']} (other/unspecified), floored at 600 kcal. "
+                f"3) TDEE = BMR * activity_factor, where sedentary={act['sedentary']}, light={act['light']}, "
+                f"moderate={act['moderate']}, active={act['active']}, very_active={act['very_active']}. "
+                "4) Goal Adjustment: 1 kg body tissue ~= 7,700 kcal, so daily_delta = (target_rate_kg_per_week * 7700) / 7 = rate * 1100 kcal/day "
+                f"(capped at max deficit {int(floors['max_daily_deficit_kcal'])} kcal/day for lose, max surplus {int(floors['max_daily_surplus_kcal'])} kcal/day for gain; 0 for maintain). "
+                f"5) Clinical Safety Floor Clamp: Daily calories are NEVER allowed below {int(floors['adult_female_min_kcal'])} kcal (adult female), "
+                f"{int(floors['adult_male_min_kcal'])} kcal (adult male), {int((floors['adult_male_min_kcal'] + floors['adult_female_min_kcal']) / 2)} kcal (other), "
+                f"or {int(floors['pediatric_min_kcal'])} kcal (age < 12) to prevent metabolic slowdown and nutrient deficiency."
+            ),
+            "metadata": {
+                "domain": "methodology",
+                "topic": "calories_bmr_tdee",
+                "stage": "stage_5",
+                "clinical_tag": "methodology_targets",
+                "citation": "NutriVision Target Engine (Mifflin-St Jeor / WHO / FAO)",
+            },
+        },
+        {
+            "id": "method-hydration-calculation",
+            "document": (
+                "Dynamic Daily Water / Hydration Target Calculation (দৈনিক পানির পরিমাণ হিসাবের সূত্র): "
+                "Water intake in NutriVision is NOT hardcoded to 2L! It is computed dynamically from body weight, age, and activity level: "
+                f"Base Fluid = weight_kg * {hyd_adult:.0f} mL/kg for adults (or weight_kg * {hyd_ped:.0f} mL/kg for pediatric age < 14). "
+                "Activity Bonus added on top: "
+                f"sedentary = +{HYDRATION_ACTIVITY_BONUS_ML['sedentary']} mL, "
+                f"light = +{HYDRATION_ACTIVITY_BONUS_ML['light']} mL, "
+                f"moderate = +{HYDRATION_ACTIVITY_BONUS_ML['moderate']} mL, "
+                f"active = +{HYDRATION_ACTIVITY_BONUS_ML['active']} mL, "
+                f"very_active = +{HYDRATION_ACTIVITY_BONUS_ML['very_active']} mL. "
+                "Formula: Water_mL = round_to_nearest_50(clamp(weight_kg * base_per_kg + activity_bonus, "
+                f"{int(hyd_min)}, {int(hyd_max)})). "
+                "Example: an 18-year-old weighing 40 kg with moderate activity gets 40 * 35 + 350 = 1,750 mL (1.8 L/day). "
+                "The UI displays liters as round(Water_mL / 1000, 1)."
+            ),
+            "metadata": {
+                "domain": "methodology",
+                "topic": "hydration_water",
+                "stage": "stage_5",
+                "clinical_tag": "methodology_hydration",
+                "citation": "NutriVision Hydration Engine (Weight + Activity Scaled)",
+            },
+        },
+        {
+            "id": "method-macros-micros-and-per-meal",
+            "document": (
+                "Dynamic Macronutrient, Micronutrient & Per-Meal Target Calculation (প্রোটিন, কার্ব, ফ্যাট, আঁশ, সোডিয়াম ও প্রতি বেলার হিসাব): "
+                "Macronutrient gram targets are derived from daily target calories using clinical AMDR ratios (Carbs=4 kcal/g, Protein=4 kcal/g, Fat=9 kcal/g): "
+                f"Default: {int(macros['default']['carbs_pct']*100)}% Carbs / {int(macros['default']['protein_pct']*100)}% Protein / {int(macros['default']['fat_pct']*100)}% Fat; "
+                f"Diabetic: {int(macros['diabetic']['carbs_pct']*100)}% C / {int(macros['diabetic']['protein_pct']*100)}% P / {int(macros['diabetic']['fat_pct']*100)}% F; "
+                f"Prediabetic: {int(macros['prediabetic']['carbs_pct']*100)}% C / {int(macros['prediabetic']['protein_pct']*100)}% P / {int(macros['prediabetic']['fat_pct']*100)}% F; "
+                f"High-Protein Goal: {int(macros['high_protein']['carbs_pct']*100)}% C / {int(macros['high_protein']['protein_pct']*100)}% P / {int(macros['high_protein']['fat_pct']*100)}% F. "
+                f"Clinical overrides: Kidney disease (CKD) caps protein at {ckd_prot} g/kg body weight (KDOQI); "
+                f"Fiber = (daily_kcal / 1000) * {fiber['per_1000_kcal_grams']:.0f}g (pediatric: age + {int(fiber['pediatric_age_addition'])}g; "
+                f"minimum {fiber['diabetic_minimum_grams']:.0f}g for diabetes or high cholesterol); "
+                f"Sodium cap = {int(sodium['standard_adult'])} mg standard, {int(sodium['hypertension'])} mg for hypertension or kidney disease, "
+                f"{int(sodium['pediatric_under_8'])} mg (age < 8), {int(sodium['pediatric_8_to_13'])} mg (age 8-13); "
+                f"Added Sugar cap = {int(sugar['standard_max_calorie_pct']*100)}% of kcal / 4 (standard) or {int(sugar['diabetic_max_calorie_pct']*100)}% of kcal / 4 (diabetic). "
+                "Per-Meal Targets divide every daily target evenly by `meals_per_day` (default 3, user configurable)."
+            ),
+            "metadata": {
+                "domain": "methodology",
+                "topic": "macros_micros_per_meal",
+                "stage": "stage_5",
+                "clinical_tag": "methodology_targets",
+                "citation": "NutriVision Macro/Micro Engine (IOM DRI / AHA / WHO / KDOQI)",
+            },
+        },
+        {
+            "id": "method-shap-and-glycemic-load",
+            "document": (
+                "SHAP-Style Per-Dish Explainability & Glycemic Load Formula (SHAP অবদান ও গ্লাইসেমিক লোড হিসাব): "
+                "After resolving every item on the plate, NutriVision sums the meal totals and computes transparent "
+                "additive attribution (SHAP-style percentage contribution) for each dish: "
+                "Dish_Share_% = (Dish_Nutrient / Meal_Total_Nutrient) * 100 across calories, carbs, protein, fat, and sodium. "
+                "Glycemic Load (GL) for each carbohydrate-bearing dish is computed from its Glycemic Index (GI) and Net Carbs: "
+                "Net_Carbs = max(0, Total_Carbs_g - Fiber_g); Dish_GL = (GI * Net_Carbs) / 100; Total_Meal_GL = sum(Dish_GL). "
+                "Clinical GL risk bands: Low < 10, Medium 10-19, High >= 20. This explains exactly WHICH dish on the plate "
+                "drove a calorie, sodium, or glucose spike."
+            ),
+            "metadata": {
+                "domain": "methodology",
+                "topic": "shap_glycemic_load",
+                "stage": "stage_6",
+                "clinical_tag": "methodology_explainability",
+                "citation": "NutriVision Explainability & Glycemic Load Engine",
+            },
+        },
+        {
+            "id": "method-conflicts-and-dynamic-pivots",
+            "document": (
+                "Diet/Allergen Conflict Engine & Portion-Scaled Dietary Pivots (অ্যালার্জি সতর্কতা ও ডায়নামিক সোয়াপ): "
+                "Every detected dish is scanned against the user's strict diet rules (Halal, Vegan, Vegetarian, Pescatarian, "
+                "Keto, Low-Carb) and allergen list (Peanuts, Tree Nuts, Dairy, Eggs, Shellfish, Fish, Soy, Gluten, Sesame) "
+                "to trigger instant conflict warnings. "
+                "Next, the Dynamic Dietary Pivot Engine computes portion-scaled swaps — NOT hardcoded deltas! "
+                "For example, replacing 50% of detected white rice (scaled to the exact uploaded grams) with unpolished "
+                "red/brown rice (Lal Chal) + leafy greens calculates exact kcal reduction, net carb reduction, fiber gain, "
+                "Glycemic Load drop, and live BDT cost difference. Protein and sodium pivots strictly respect vegan, halal, "
+                "and allergen filters (e.g., never recommending eggs to an egg-allergic or vegan user)."
+            ),
+            "metadata": {
+                "domain": "methodology",
+                "topic": "conflicts_pivots",
+                "stage": "stage_7_and_8",
+                "clinical_tag": "methodology_pivots",
+                "citation": "NutriVision Safety Conflict & Dynamic Pivot Engine",
+            },
+        },
+        {
+            "id": "method-hybrid-rag-architecture",
+            "document": (
+                "NutriVision Hybrid RAG Architecture (হাইব্রিড RAG সিস্টেম): "
+                "The AI Coach uses a 5-collection Hybrid Retrieval-Augmented Generation engine combining: "
+                "(1) Bilingual BN<->EN domain & methodology query expansion; "
+                "(2) Weighted bilingual Intent Routing that separates clinical/culinary/market questions from "
+                "pipeline/calculation questions so architecture docs never add noise to food advice; "
+                "(3) Dual retrieval: Dense semantic cosine search in ChromaDB + Sparse Unicode/Bengali-aware Okapi BM25; "
+                "(4) Reciprocal Rank Fusion (RRF, k=30) + profile clinical-tag boosting (1.25x) + Maximal Marginal Relevance "
+                "(MMR) diversity deduplication; "
+                "(5) Redis query caching with automatic LRU fallback. "
+                "The 5 collections are: bd_recipes_and_hidden_ingredients, clinical_nutrition_guidelines, "
+                "bd_market_and_seasonal_produce, packaged_food_facts_bd, and system_pipeline_and_methodology."
+            ),
+            "metadata": {
+                "domain": "methodology",
+                "topic": "hybrid_rag",
+                "stage": "stage_9",
+                "clinical_tag": "methodology_rag",
+                "citation": "NutriVision Hybrid BM25+Vector RRF RAG Specification",
+            },
+        },
+        {
+            "id": "method-market-scraper-and-grocery-planner",
+            "document": (
+                "Live BD Market Price Scraper & Profile-Driven Smart Grocery Planner (লাইভ বাজার দর ও স্মার্ট গ্রোসারি প্ল্যানার): "
+                "Live Bangladeshi prices are fetched asynchronously across multiple retailers (Chaldal, Shwapno, Meena Bazar) "
+                "with per-source circuit breakers, exponential backoff, batch deduplication, and Redis 1-hour caching — "
+                "items verified from live market feeds display a green-dot `Live` badge. "
+                "The Smart Grocery Planner generates a 7-day shopping basket directly from the user's profile: "
+                "Weekly Budget Cap = daily_budget * 7 (or dynamic calorie-scaled default), scaled by household `serving` count, "
+                "strictly filtered for Halal/Vegan/Vegetarian/Gluten-free/Allergens, and ranked by clinical goal alignment "
+                "(low-GI staples for diabetics, low-sodium fresh produce for hypertension, budget protein-per-BDT efficiency)."
+            ),
+            "metadata": {
+                "domain": "methodology",
+                "topic": "scraper_grocery",
+                "stage": "stage_9",
+                "clinical_tag": "methodology_grocery",
+                "citation": "NutriVision Market Scraper & Smart Grocery Planner",
+            },
+        },
+    ]
+
+
+COLLECTION_SEEDS["system_pipeline_and_methodology"] = build_methodology_seed_docs()
+
+
+# ── Bilingual Intent Router ────────────────────────────────────────────────
+
+_METHODOLOGY_STRONG_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bhow\s+(did|do|does|is|are)\b.{0,40}\b(calculat|comput|determin|estimat|work|analyz|process|pipeline|score|clamp)", re.I),
+    re.compile(r"\b(walk\s+me\s+through|step[\s-]+by[\s-]+step|behind\s+the\s+scenes|under\s+the\s+hood)\b", re.I),
+    re.compile(r"\b(formula|equation|methodology|pipeline|architecture|algorithm|safety\s+floor|6[\s-]*tier|shap|mifflin[\s-]*st\s*jeor)\b", re.I),
+    re.compile(r"\b(bmr|tdee|bmi)\b", re.I),
+    re.compile(r"\bwhy\s+(is|are|did)\s+my\b.{0,30}\b(kcal|calori|water|hydrat|ml|target|protein|carb|sodium|budget|grocery)", re.I),
+    re.compile(r"\b(hard[\s-]*coded|hardcoded)\b", re.I),
+    re.compile(r"(কিভাবে|কীভাবে|কেমনে).{0,25}(হিসাব|ক্যালকুলেট|কাজ\s+করে|নির্ধারণ|বিশ্লেষণ|বের\s+কর|হলো|করলে)", re.U),
+    re.compile(r"(সূত্র|পাইপলাইন|বিএমআর|বিএমআই|সেফটি\s*ফ্লোর|অ্যালগরিদম)", re.U),
+)
+
+_METHODOLOGY_KEYWORDS: tuple[str, ...] = (
+    "calculate", "calculated", "calculation", "formula", "pipeline", "bmr", "tdee", "bmi",
+    "hydration", "water target", "water quantity", "water intake", "safety floor", "shap",
+    "glycemic load", "how does nutrivision", "how nutrivision", "cascade", "redis", "rag",
+    "scraper", "live price", "smart grocery", "pivot engine", "conflict engine", "portion",
+    "হিসাব", "সূত্র", "পাইপলাইন", "পানির পরিমাণ", "পানি কতটুকু", "পানি কীভাবে", "পানি কিভাবে",
+)
+
+_CLINICAL_KEYWORDS: tuple[str, ...] = (
+    "glycemic", "গ্লাইসেমিক", "ডায়াবেটিস", "ডায়াবেটিস", "diabetes", "diabetic", "blood pressure",
+    "hypertension", "রক্তচাপ", "প্রেসার", "লবণ", "sodium", "কিডনি", "kidney", "renal", "egfr",
+    "কোলেস্টেরল", "cholesterol", "sugar", "সুগার", "fiber", "আঁশ", "ফাইবার", "birdem", "ada", "kdoqi",
+)
+
+_RECIPE_KEYWORDS: tuple[str, ...] = (
+    "তেল", "oil", "রান্না", "cooking", "রেসিপি", "recipe", "ইলিশ", "ilish", "hilsa", "পোলাও",
+    "খিচুড়ি", "khichuri", "বিরিয়ানি", "biryani", "ভর্তা", "bhorta", "ভাত", "rice", "ডাল", "dal",
+    "বেগুন", "begun", "ভাজি", "bhaji", "ডিম", "egg", "রুই", "rui", "পান্তা", "শুঁটকি",
+)
+
+_MARKET_KEYWORDS: tuple[str, ...] = (
+    "দাম", "বাজার", "price", "budget", "বাজেট", "মৌসুমি", "seasonal", "grocery", "winter", "summer",
+    "tcb", "chaldal", "shwapno", "শীতকালীন", "গ্রীষ্মকালীন", "সবজি", "vegetable",
+)
+
+_PACKAGED_KEYWORDS: tuple[str, ...] = (
+    "pran", "aarong", "radhuni", "noodles", "নুডলস", "বিস্কুট", "biscuit", "chanachur", "চানাচুর",
+    "packaged", "প্যাকেট", "drink", "juice", "frooto", "maggi", "bsti", "snack",
+)
+
+
+def classify_query_intent(query: str) -> QueryIntent:
+    """Deterministic, zero-latency bilingual intent router for 5-collection Hybrid RAG.
+
+    Isolates `system_pipeline_and_methodology` so system/formula chunks are retrieved
+    only when the user asks about calculations, formulas, water/calorie logic, or pipeline stages —
+    preventing architecture docs from leaking noise into normal meal/diet queries.
+    """
+    q = query.strip()
+    q_lower = q.lower()
+    signals: list[str] = []
+
+    scores: dict[str, float] = {
+        "methodology": 0.0,
+        "clinical": 0.0,
+        "recipe": 0.0,
+        "market": 0.0,
+        "packaged": 0.0,
+    }
+
+    for pat in _METHODOLOGY_STRONG_PATTERNS:
+        m = pat.search(q)
+        if m:
+            scores["methodology"] += 2.5
+            signals.append(f"pattern:{m.group(0)[:32]}")
+
+    for kw in _METHODOLOGY_KEYWORDS:
+        if kw in q_lower:
+            scores["methodology"] += 1.2
+            signals.append(f"method:{kw}")
+
+    for kw in _CLINICAL_KEYWORDS:
+        if kw in q_lower:
+            scores["clinical"] += 1.0
+            signals.append(f"clinical:{kw}")
+
+    for kw in _RECIPE_KEYWORDS:
+        if kw in q_lower:
+            scores["recipe"] += 1.0
+            signals.append(f"recipe:{kw}")
+
+    for kw in _MARKET_KEYWORDS:
+        if kw in q_lower:
+            scores["market"] += 1.0
+            signals.append(f"market:{kw}")
+
+    for kw in _PACKAGED_KEYWORDS:
+        if kw in q_lower:
+            scores["packaged"] += 1.1
+            signals.append(f"packaged:{kw}")
+
+    # Methodology activates when strong pattern fires OR >= 2 methodology signals fire
+    methodology_mode = scores["methodology"] >= 2.0
+
+    collections: list[RAGCollectionName] = []
+    weights: dict[str, float] = {}
+
+    if methodology_mode:
+        collections.append("system_pipeline_and_methodology")
+        weights["system_pipeline_and_methodology"] = 1.35
+        # Optionally pair with at most 1 complementary domain collection if strongly requested
+        domain_ranked = sorted(
+            [
+                ("clinical_nutrition_guidelines", scores["clinical"]),
+                ("bd_recipes_and_hidden_ingredients", scores["recipe"]),
+                ("bd_market_and_seasonal_produce", scores["market"]),
+                ("packaged_food_facts_bd", scores["packaged"]),
+            ],
+            key=lambda x: x[1],
+            reverse=True,
+        )
+        if domain_ranked[0][1] >= 1.5 and scores["methodology"] < 4.5:
+            sec_col = domain_ranked[0][0]
+            collections.append(sec_col)  # type: ignore[arg-type]
+            weights[sec_col] = 0.90
+
+        primary: Literal["methodology", "clinical", "recipe", "market", "packaged", "general"] = "methodology"
+        confidence = min(0.98, round(0.65 + 0.08 * scores["methodology"], 2))
+    else:
+        mapping: list[tuple[str, RAGCollectionName]] = [
+            ("clinical", "clinical_nutrition_guidelines"),
+            ("recipe", "bd_recipes_and_hidden_ingredients"),
+            ("market", "bd_market_and_seasonal_produce"),
+            ("packaged", "packaged_food_facts_bd"),
+        ]
+        matched_domains = sorted(
+            [(key, col, scores[key]) for key, col in mapping if scores[key] > 0.0],
+            key=lambda x: x[2],
+            reverse=True,
+        )
+        if matched_domains:
+            primary = matched_domains[0][0]  # type: ignore[assignment]
+            for idx, (_k, col, sc) in enumerate(matched_domains):
+                collections.append(col)
+                weights[col] = 1.15 if idx == 0 else 1.0
+            confidence = min(0.95, round(0.55 + 0.1 * matched_domains[0][2], 2))
+        else:
+            primary = "general"
+            collections = list(DOMAIN_RAG_COLLECTIONS)
+            weights = {c: 1.0 for c in DOMAIN_RAG_COLLECTIONS}
+            confidence = 0.50
+
+    return QueryIntent(
+        primary_intent=primary,
+        collections=collections,
+        collection_weights=weights,
+        methodology_mode=methodology_mode,
+        matched_signals=signals[:10],
+        confidence=confidence,
+    )
+
+
+def _jaccard_similarity(tokens_a: set[str], tokens_b: set[str]) -> float:
+    if not tokens_a or not tokens_b:
+        return 0.0
+    inter = len(tokens_a & tokens_b)
+    union = len(tokens_a | tokens_b)
+    return (inter / union) if union else 0.0
+
+
+def _mmr_rerank(
+    chunks: list[RAGChunk],
+    top_k: int,
+    lambda_mult: float = 0.78,
+) -> list[RAGChunk]:
+    """Maximal Marginal Relevance (MMR) reranking to eliminate near-duplicate chunks."""
+    if len(chunks) <= 1 or top_k <= 1:
+        return chunks[:top_k]
+
+    token_sets = [set(_tokenize(c.document)) for c in chunks]
+    max_score = max((c.score or 0.0) for c in chunks) or 1.0
+    norm_scores = [(c.score or 0.0) / max_score for c in chunks]
+
+    selected_idx: list[int] = [0]
+    remaining = set(range(1, len(chunks)))
+
+    while len(selected_idx) < min(top_k, len(chunks)) and remaining:
+        best_i = -1
+        best_mmr = -1e9
+        for i in remaining:
+            max_sim = max(_jaccard_similarity(token_sets[i], token_sets[j]) for j in selected_idx)
+            mmr_score = lambda_mult * norm_scores[i] - (1.0 - lambda_mult) * max_sim
+            if mmr_score > best_mmr:
+                best_mmr = mmr_score
+                best_i = i
+        if best_i < 0:
+            break
+        selected_idx.append(best_i)
+        remaining.remove(best_i)
+
+    return [chunks[i] for i in selected_idx]
+
+
 class RAGService:
-    """Hybrid multi-collection nutrition RAG (ChromaDB dense + BM25 RRF + Redis cache)."""
+    """Hybrid multi-collection nutrition & methodology RAG (ChromaDB + BM25 RRF + MMR + Redis cache)."""
 
     def __init__(self, path: Path | str | None = None) -> None:
         raw = path or os.environ.get("RAG_CHROMA_PATH") or DEFAULT_RAG_CHROMA_PATH
@@ -786,6 +1315,12 @@ class RAGService:
         }
         self._seeded = False
         self._lock = threading.RLock()
+        self._stats: dict[str, float] = {
+            "queries_total": 0,
+            "cache_hits": 0,
+            "methodology_routed": 0,
+            "total_latency_ms": 0.0,
+        }
 
     def _get_client(self) -> Any:
         if self._client is not None:
@@ -938,9 +1473,11 @@ class RAGService:
 
         cache = get_redis_cache()
         ckey = self._cache_key(collection_name, normalized_query, filters, top_k, profile_tags)
+        self._stats["queries_total"] += 1
         cached = cache.get("rag_query", ckey)
         if cached is not None:
             try:
+                self._stats["cache_hits"] += 1
                 return [RAGChunk.model_validate(item) for item in cached]
             except Exception:
                 cache.delete("rag_query", ckey)
@@ -1068,20 +1605,49 @@ class RAGService:
         )
         return chunks
 
+    def telemetry(self) -> dict[str, Any]:
+        """Return lightweight retrieval telemetry for observability and /api/rag/health."""
+        total = int(self._stats["queries_total"])
+        hits = int(self._stats["cache_hits"])
+        avg_ms = round(self._stats["total_latency_ms"] / total, 2) if total > 0 else 0.0
+        return {
+            "queries_total": total,
+            "cache_hits": hits,
+            "cache_hit_rate_pct": round((hits / total) * 100.0, 1) if total > 0 else 0.0,
+            "methodology_routed": int(self._stats["methodology_routed"]),
+            "avg_latency_ms": avg_ms,
+        }
+
     def query_multi(
         self,
         query_text: str,
         collections: list[RAGCollectionName] | None = None,
         top_k: int = 4,
         profile_tags: list[str] | None = None,
+        *,
+        collection_weights: dict[str, float] | None = None,
+        use_intent_routing: bool = False,
+        use_mmr: bool = True,
     ) -> list[RAGChunk]:
-        """Search across multiple collections, merge by fused score, and deduplicate."""
-        target_cols: list[RAGCollectionName] = list(collections or ALL_RAG_COLLECTIONS)
-        per_col_k = max(2, min(4, top_k))
+        """Search across multiple collections, apply intent weights + MMR diversity, and deduplicate."""
+        weights = dict(collection_weights or {})
+        if collections:
+            target_cols: list[RAGCollectionName] = list(collections)
+        elif use_intent_routing:
+            intent = classify_query_intent(query_text)
+            target_cols = list(intent.collections)
+            if not weights:
+                weights = dict(intent.collection_weights)
+        else:
+            target_cols = list(DOMAIN_RAG_COLLECTIONS)
+
+        # Fetch extra candidates per collection when querying a single targeted collection (e.g. methodology)
+        per_col_k = max(3, min(6, top_k + 2)) if len(target_cols) == 1 else max(2, min(4, top_k))
         all_chunks: list[RAGChunk] = []
         seen_ids: set[str] = set()
 
         for col_name in target_cols:
+            col_weight = weights.get(col_name, 1.0)
             try:
                 hits = self.query(
                     collection_name=col_name,
@@ -1092,6 +1658,8 @@ class RAGService:
                 for chunk in hits:
                     if chunk.id not in seen_ids:
                         seen_ids.add(chunk.id)
+                        if col_weight != 1.0 and chunk.score is not None:
+                            chunk = chunk.model_copy(update={"score": round(chunk.score * col_weight, 5)})
                         all_chunks.append(chunk)
             except Exception as exc:  # noqa: BLE001
                 log.warning("Multi-collection RAG skipped '%s': %s", col_name, exc)
@@ -1103,7 +1671,67 @@ class RAGService:
             ),
             reverse=True,
         )
+        if use_mmr and len(all_chunks) > 1:
+            return _mmr_rerank(all_chunks, top_k=top_k, lambda_mult=0.78)
         return all_chunks[:top_k]
+
+    def retrieve_for_coach(
+        self,
+        query_text: str,
+        profile_tags: list[str] | None = None,
+        top_k: int = 4,
+    ) -> RAGRetrievalResult:
+        """Production RAG retrieval pipeline for the AI Coach.
+
+        Executes:
+          1. Bilingual intent classification (`classify_query_intent`)
+          2. Weighted hybrid BM25 + dense RRF retrieval with profile-tag boosting
+          3. MMR diversity deduplication
+          4. Provenance-annotated context formatting & citation extraction
+          5. Latency & routing telemetry recording
+        """
+        t0 = time.perf_counter()
+        normalized = (query_text or "nutrition guidance").strip() or "nutrition guidance"
+        expanded = expand_bilingual_query(normalized)
+        intent = classify_query_intent(normalized)
+
+        if intent.methodology_mode:
+            self._stats["methodology_routed"] += 1
+
+        before_hits = self._stats["cache_hits"]
+        chunks = self.query_multi(
+            query_text=normalized,
+            collections=intent.collections,
+            top_k=top_k,
+            profile_tags=profile_tags,
+            collection_weights=intent.collection_weights,
+            use_mmr=True,
+        )
+        cache_hit = self._stats["cache_hits"] > before_hits
+
+        formatted_blocks: list[str] = []
+        citations: list[str] = []
+        for idx, chunk in enumerate(chunks, start=1):
+            src = chunk.citation or chunk.collection or "NutriVision Knowledge Base"
+            col_label = chunk.collection or "knowledge"
+            formatted_blocks.append(f"[Evidence {idx} | {col_label} | Source: {src}]\n{chunk.document}")
+            if chunk.citation and chunk.citation not in citations:
+                citations.append(chunk.citation)
+
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        self._stats["total_latency_ms"] += elapsed_ms
+
+        return RAGRetrievalResult(
+            query=normalized,
+            expanded_query=expanded,
+            intent=intent,
+            collections_searched=list(intent.collections),
+            chunks=chunks,
+            formatted_context="\n---\n".join(formatted_blocks),
+            citations=citations,
+            latency_ms=elapsed_ms,
+            cache_hit=cache_hit,
+        )
 
 
 # Process-wide singleton

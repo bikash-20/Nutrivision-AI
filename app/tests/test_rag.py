@@ -223,3 +223,110 @@ def test_rag_health_unavailable_is_reported_as_503(
 
     assert response.status_code == 503
     assert response.json()["detail"] == "RAG knowledge base is temporarily unavailable."
+
+
+def test_methodology_collection_synced_with_live_standards(rag_client: TestClient) -> None:
+    """5th collection must be seeded and stay zero-drift synced with targets.STANDARDS."""
+    from app.services.targets import HYDRATION_ACTIVITY_BONUS_ML, STANDARDS
+
+    resp_cal = rag_client.post(
+        "/api/rag/query",
+        json={
+            "query": "How are BMR, TDEE, and calorie safety floors calculated?",
+            "collection_name": "system_pipeline_and_methodology",
+            "top_k": 2,
+        },
+    )
+    assert resp_cal.status_code == 200
+    cal_docs = " ".join(r["document"] for r in resp_cal.json()["results"])
+    assert "Mifflin-St Jeor" in cal_docs
+    assert str(int(STANDARDS["calorie_safety_floors"]["adult_female_min_kcal"])) in cal_docs
+    assert str(int(STANDARDS["calorie_safety_floors"]["adult_male_min_kcal"])) in cal_docs
+
+    resp_water = rag_client.post(
+        "/api/rag/query",
+        json={
+            "query": "How is daily water hydration calculated? Is it hardcoded to 2L?",
+            "collection_name": "system_pipeline_and_methodology",
+            "top_k": 2,
+        },
+    )
+    assert resp_water.status_code == 200
+    water_docs = " ".join(r["document"] for r in resp_water.json()["results"])
+    assert "NOT hardcoded" in water_docs
+    assert f"+{HYDRATION_ACTIVITY_BONUS_ML['moderate']} mL" in water_docs
+
+
+def test_bilingual_intent_router_isolates_methodology_from_food_queries() -> None:
+    """Methodology queries route to system_pipeline_and_methodology; food queries never leak it."""
+    from app.services.rag_service import classify_query_intent
+
+    # English & Bengali methodology queries
+    en_water = classify_query_intent("How did you calculate my daily water target?")
+    assert en_water.methodology_mode is True
+    assert en_water.primary_intent == "methodology"
+    assert en_water.collections[0] == "system_pipeline_and_methodology"
+
+    en_pipe = classify_query_intent("Walk me through the 9-stage meal photo upload pipeline")
+    assert en_pipe.methodology_mode is True
+    assert "system_pipeline_and_methodology" in en_pipe.collections
+
+    bn_math = classify_query_intent("কিভাবে আমার ক্যালরি আর বিএমআর হিসাব করলে?")
+    assert bn_math.methodology_mode is True
+    assert bn_math.collections[0] == "system_pipeline_and_methodology"
+
+    # Normal domain queries must NEVER include system_pipeline_and_methodology
+    food_q = classify_query_intent("Can I eat Shorshe Ilish with diabetes?")
+    assert food_q.methodology_mode is False
+    assert "system_pipeline_and_methodology" not in food_q.collections
+
+    market_q = classify_query_intent("শীতকালীন সবজির দাম কত?")
+    assert market_q.methodology_mode is False
+    assert "system_pipeline_and_methodology" not in market_q.collections
+
+
+def test_mmr_rerank_deduplicates_near_identical_chunks() -> None:
+    from app.services.rag_service import RAGChunk, _mmr_rerank
+
+    chunks = [
+        RAGChunk(id="c1", document="Mifflin St Jeor BMR formula weight height age calorie safety floor 1200", metadata={}, score=0.95),
+        RAGChunk(id="c2", document="Mifflin St Jeor BMR formula weight height age calorie safety floor 1200", metadata={}, score=0.92),
+        RAGChunk(id="c3", document="Hydration water target ml per kg activity bonus moderate 350 ml", metadata={}, score=0.88),
+    ]
+    selected = _mmr_rerank(chunks, top_k=2, lambda_mult=0.70)
+    assert [c.id for c in selected] == ["c1", "c3"]
+
+
+def test_retrieve_for_coach_and_multi_intent_routing_and_telemetry(rag_client: TestClient) -> None:
+    from app.services.rag_service import get_rag_service
+
+    service = get_rag_service()
+    res = service.retrieve_for_coach("Walk me through how my photo becomes calories and SHAP scores", top_k=4)
+    assert res.intent.methodology_mode is True
+    assert res.collections_searched[0] == "system_pipeline_and_methodology"
+    assert len(res.chunks) >= 2
+    assert "[Evidence 1 | system_pipeline_and_methodology" in res.formatted_context
+    assert any("NutriVision" in c for c in res.citations)
+
+    # API query-multi with use_intent_routing=True
+    api_resp = rag_client.post(
+        "/api/rag/query-multi",
+        json={
+            "query": "How does NutriVision calculate BMR, TDEE, and water?",
+            "top_k": 3,
+            "use_intent_routing": True,
+        },
+    )
+    assert api_resp.status_code == 200
+    items = api_resp.json()
+    assert len(items) >= 2
+    assert items[0]["collection"] == "system_pipeline_and_methodology"
+
+    # Health endpoint reports all 5 collections + telemetry
+    health_resp = rag_client.get("/api/rag/health")
+    assert health_resp.status_code == 200
+    body = health_resp.json()
+    assert "system_pipeline_and_methodology" in body["collections"]
+    assert body["collections"]["system_pipeline_and_methodology"] >= 10
+    assert body["telemetry"]["queries_total"] >= 1
+    assert body["telemetry"]["methodology_routed"] >= 1

@@ -180,19 +180,34 @@ def calculate_bmi(weight_kg: float, height_cm: float) -> tuple[float, str]:
     return bmi, cat
 
 
+HYDRATION_BASE_ML_PER_KG: dict[str, float] = {
+    "pediatric_under_14": 40.0,
+    "adult": 35.0,
+}
+
+HYDRATION_ACTIVITY_BONUS_ML: dict[str, int] = {
+    "sedentary": 0,
+    "light": 200,
+    "moderate": 350,
+    "active": 550,
+    "very_active": 750,
+}
+
+HYDRATION_BOUNDS_ML: tuple[float, float] = (1000.0, 5000.0)
+
+
 def calculate_hydration_ml(weight_kg: float, activity_level: str = "sedentary", age: int = 30) -> int:
     """Calculate daily hydration target in mL scaled by body weight, age, and activity."""
     w = max(10.0, weight_kg)
-    base_per_kg = 40.0 if age < 14 else 35.0
-    activity_bonus = {
-        "sedentary": 0,
-        "light": 200,
-        "moderate": 350,
-        "active": 550,
-        "very_active": 750,
-    }.get(activity_level.lower().strip(), 0)
+    base_per_kg = (
+        HYDRATION_BASE_ML_PER_KG["pediatric_under_14"]
+        if age < 14
+        else HYDRATION_BASE_ML_PER_KG["adult"]
+    )
+    activity_bonus = HYDRATION_ACTIVITY_BONUS_ML.get(activity_level.lower().strip(), 0)
     raw = w * base_per_kg + activity_bonus
-    return int(round(max(1000.0, min(5000.0, raw)) / 50.0) * 50)
+    min_ml, max_ml = HYDRATION_BOUNDS_ML
+    return int(round(max(min_ml, min(max_ml, raw)) / 50.0) * 50)
 
 
 def calculate_targets(profile: UserProfile | None) -> dict[str, Any]:
