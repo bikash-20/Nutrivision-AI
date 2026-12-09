@@ -712,7 +712,6 @@ function UserApp({
               <CoachScreen
                 profile={profile}
                 sessionKey={session.email}
-                imageContext={capturedImage}
                 localOnly={session.localOnly}
               />
             </Suspense>

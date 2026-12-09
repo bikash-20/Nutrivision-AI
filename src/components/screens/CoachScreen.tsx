@@ -44,7 +44,6 @@ interface DisplayCoachMessage extends CoachMessage {
 interface CoachScreenProps {
   profile: UserProfile;
   sessionKey: string;
-  imageContext?: string | null;
   localOnly?: boolean;
 }
 
@@ -248,7 +247,7 @@ function FormattedMessage({
   );
 }
 
-export default function CoachScreen({ profile, sessionKey, imageContext = null, localOnly = false }: CoachScreenProps) {
+export default function CoachScreen({ profile, sessionKey, localOnly = false }: CoachScreenProps) {
   const { theme } = useTokens();
   const isDark = theme === 'dark';
   const { language } = useLanguage();
@@ -263,8 +262,7 @@ export default function CoachScreen({ profile, sessionKey, imageContext = null, 
   const skipHistorySaveRef = useRef(false);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
-  const [imagePreview, setImagePreview] = useState<string | null>(imageContext);
-  const [conversationImage, setConversationImage] = useState<string | null>(imageContext);
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [citations, setCitations] = useState<string[]>([]);
@@ -285,13 +283,6 @@ export default function CoachScreen({ profile, sessionKey, imageContext = null, 
   useEffect(() => {
     setSpeechLang(isBn ? 'bn-BD' : 'en-US');
   }, [isBn]);
-
-  useEffect(() => {
-    if (imageContext) {
-      setImagePreview(imageContext);
-      setConversationImage(imageContext);
-    }
-  }, [imageContext]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -461,7 +452,6 @@ export default function CoachScreen({ profile, sessionKey, imageContext = null, 
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         setImagePreview(reader.result);
-        setConversationImage(reader.result);
       }
     };
     reader.readAsDataURL(file);
@@ -511,22 +501,22 @@ export default function CoachScreen({ profile, sessionKey, imageContext = null, 
   const handleSendMessage = async (textToSend?: string) => {
     if (loading) return;
     const content = (textToSend ?? input).trim();
-    if (!content && !imagePreview && !conversationImage) return;
+    if (!content && !imagePreview) return;
     if (isListening) recorderRef.current?.stop();
     stopAudio();
     setChatError(null);
 
+    const attachedImage = imagePreview;
     const userMsg: DisplayCoachMessage = {
       role: 'user',
       content,
-      image_ref: imagePreview || conversationImage,
+      image_ref: attachedImage,
     };
 
     const nextMessages = [...messages, userMsg];
     setMessages(nextMessages);
     setInput('');
     setImagePreview(null);
-    setConversationImage(userMsg.image_ref || null);
     setLoading(true);
 
     try {
@@ -974,7 +964,6 @@ export default function CoachScreen({ profile, sessionKey, imageContext = null, 
                 type="button"
                 onClick={() => {
                   setImagePreview(null);
-                  setConversationImage(null);
                 }}
                 style={{
                   background: 'none',
@@ -1126,10 +1115,10 @@ export default function CoachScreen({ profile, sessionKey, imageContext = null, 
             type="button"
             whileTap={{ scale: 0.92 }}
             onClick={() => handleSendMessage()}
-            disabled={loading || (!input.trim() && !imagePreview && !conversationImage)}
+            disabled={loading || (!input.trim() && !imagePreview)}
             aria-label="Send message"
             style={{
-              background: !input.trim() && !imagePreview && !conversationImage
+              background: !input.trim() && !imagePreview
                 ? (isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(74, 58, 52, 0.20)')
                 : (isDark ? '#D0AE92' : 'linear-gradient(145deg, #3D271D 0%, #24140D 100%)'),
               border: 'none',
@@ -1139,13 +1128,13 @@ export default function CoachScreen({ profile, sessionKey, imageContext = null, 
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: !input.trim() && !imagePreview && !conversationImage
+              color: !input.trim() && !imagePreview
                 ? (isDark ? 'rgba(249, 242, 228, 0.4)' : 'rgba(255, 255, 255, 0.7)')
                 : '#FFFFFF',
-              boxShadow: !input.trim() && !imagePreview && !conversationImage
+              boxShadow: !input.trim() && !imagePreview
                 ? 'none'
                 : '0 4px 12px rgba(36, 20, 13, 0.3), inset 0 1px 1px rgba(255, 255, 255, 0.25)',
-              cursor: !input.trim() && !imagePreview && !conversationImage ? 'default' : 'pointer',
+              cursor: !input.trim() && !imagePreview ? 'default' : 'pointer',
               transition: 'background 180ms ease, box-shadow 180ms ease',
             }}
           >
