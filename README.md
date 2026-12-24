@@ -7,9 +7,6 @@ A phone-first PWA that uses AI vision to identify foods, resolve nutrition data,
 
 Built for **Cloud Camp Hackathon** by [bikash-20](https://github.com/bikash-20).
 
-## Live Demo
-
-[https://cloud-camp-hackathon.vercel.app](https://cloud-camp-hackathon.vercel.app)
 
 ## Features
 
