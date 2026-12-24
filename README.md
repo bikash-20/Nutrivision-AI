@@ -5,7 +5,7 @@
 
 A phone-first PWA that uses AI vision to identify foods, resolve nutrition data, personalize health flags, and generate budget-aware grocery lists.
 
-Built for **Cloud Camp Hackathon** by [bikash-20](https://github.com/bikash-20).
+Built for **Cloud Camp Hackathon** by GremlinMonks.
 
 
 ## Features
